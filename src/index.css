@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+/*
+ * Registriert `dark:` als Attribut-Variante (statt Tailwinds Standard, der auf
+ * prefers-color-scheme oder eine .dark-Klasse zielt) - passend zum `data-theme`-
+ * Attribut, das main.tsx/useTheme auf <html> setzt. Wird nur für die wenigen Stellen
+ * gebraucht, die eine feste Tailwind-Palettenfarbe verwenden (z.B. Status-Badges in
+ * Signalfarben); die Grundpalette selbst läuft komplett über die --color-*-Variablen
+ * oben und braucht kein dark: Präfix.
+ */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+/*
+ * Zwei vollständig durchgestylte Themes. Die Oberfläche soll trotz der vielen
+ * Möglichkeiten einfach wirken (Konzept §18) - deshalb wenige Flächen, klare Kanten,
+ * Farbe nur dort, wo sie eine Bedeutung trägt (Bausteintyp, Status, Rolle).
+ *
+ * Aufbau: Tailwind v4 generiert Utilities für alles unter `--color-*` in @theme als
+ * `var(--color-x)` (nicht als fester Wert) - genau deshalb reicht es, die Variablen
+ * unter `[data-theme='light']` zu überschreiben, damit sich die komplette Oberfläche
+ * umfärbt, ohne eine einzige Komponente anzufassen. Variablen ohne `--color-`-Präfix
+ * (Canvas/SVG-Werte wie Raster, Pfeile, Status-Tönung) werden bewusst außerhalb von
+ * @theme deklariert, weil sie nie als Tailwind-Klasse gebraucht werden, nur über
+ * var(...) in Inline-Styles/SVG-Attributen.
+ */
+@theme {
+  --color-shell: #101216;
+  --color-surface: #171a20;
+  --color-surface-2: #1e222a;
+  --color-surface-3: #262b35;
+  --color-line: #2c323d;
+  --color-line-soft: #232830;
+  --color-ink: #e8ebf0;
+  --color-ink-soft: #a3abb9;
+  --color-ink-faint: #6b7482;
+  --color-brand: #4f8cff;
+  --color-brand-soft: #1d3155;
+}
+
+:root {
+  color-scheme: dark;
+
+  --grid-dot: #20242c;
+  --node-fill: #1a1e26;
+  --edge-default: #4a5262;
+  --edge-label-bg: #101216;
+  --edge-label-text: #a3abb9;
+
+  --status-aktiv-fill: #4f8cff26;
+  --status-aktiv-stroke: #4f8cff;
+  --status-erledigt-fill: #22c55e1f;
+  --status-erledigt-stroke: #22c55e;
+  --status-offen-fill: #1e222a;
+  --status-offen-stroke: #2c323d;
+  --status-blockiert-fill: #f59e0b1f;
+  --status-blockiert-stroke: #f59e0b;
+  --status-uebersprungen-fill: #171a20;
+  --status-uebersprungen-stroke: #262b35;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --color-shell: #eef0f4;
+  --color-surface: #ffffff;
+  --color-surface-2: #f4f5f8;
+  --color-surface-3: #e8eaef;
+  --color-line: #d7dbe3;
+  --color-line-soft: #e3e6ec;
+  --color-ink: #1a1d24;
+  --color-ink-soft: #565f6e;
+  --color-ink-faint: #8992a3;
+  --color-brand: #2f6fed;
+  --color-brand-soft: #e2ebff;
+
+  --grid-dot: #d8dbe2;
+  --node-fill: #ffffff;
+  --edge-default: #9aa2b1;
+  --edge-label-bg: #ffffff;
+  --edge-label-text: #565f6e;
+
+  --status-aktiv-fill: #2f6fed1a;
+  --status-aktiv-stroke: #2f6fed;
+  --status-erledigt-fill: #16a34a1a;
+  --status-erledigt-stroke: #16a34a;
+  --status-offen-fill: #f4f5f8;
+  --status-offen-stroke: #d7dbe3;
+  --status-blockiert-fill: #d977061a;
+  --status-blockiert-stroke: #d97706;
+  --status-uebersprungen-fill: #f4f5f8;
+  --status-uebersprungen-stroke: #e8eaef;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: system-ui, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--color-shell);
+  color: var(--color-ink);
+  overscroll-behavior: none;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+/* Schlanke Scrollbalken, damit Listen und Canvas nicht unruhig wirken. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-surface-3) transparent;
+}
+
+input,
+textarea,
+select,
+button {
+  font: inherit;
+  color: inherit;
+}
+
+/* Der Canvas soll sich beim Ziehen nicht wie Text markieren lassen. */
+.no-select {
+  user-select: none;
+  -webkit-user-select: none;
+}
