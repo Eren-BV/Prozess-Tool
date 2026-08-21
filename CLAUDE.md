@@ -26,9 +26,13 @@ Datei** — dann entweder die Elternstruktur mitkopieren oder ein eigenes
 `.claude/launch.json` mit `{"runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"], "port": 5175}`
 direkt in diesem Ordner anlegen.
 
-Kein Git-Repository vorhanden, bis eine Session eines anlegt (siehe unten, falls das schon
-passiert ist, sonst ist `git log` die verlässlichste Quelle für die Chronologie statt
-dieses Dokuments).
+Git-Repository wurde am Ende dieser Sitzung angelegt (ein Commit mit dem kompletten Stand)
+— `git log` ist ab jetzt die verlässlichste Quelle für weitere Chronologie, dieses
+Dokument nur der Startpunkt. **Falls `git status`/`git commit` mit "detected dubious
+ownership" abbricht**: der Ordner liegt auf einem Netzlaufwerk (`P:\` → UNC-Pfad), Git
+verweigert das ohne Vertrauens-Ausnahme. Entweder jeden Befehl mit `git -c safe.directory='*' <befehl>`
+aufrufen (nichts wird dauerhaft gespeichert), oder falls der Ordner auf eine lokale
+Festplatte kopiert wurde, tritt das Problem dort ohnehin nicht auf.
 
 ## Architektur — die Prinzipien, die alles andere erklären
 
