@@ -136,7 +136,11 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
  * Rollen). Danach werden persönliche Ausnahmen (`permissionOverrides`) darübergelegt.
  */
 export function effectivePermissions(user: User | undefined, roles: Role[]): Permissions {
-  if (!user) return FULL_PERMISSIONS // niemand angemeldet = Vorschau-/Demo-Modus, nicht eingeschränkt
+  // Seit Paket 6a (echte Anmeldung statt Demo-Nutzerwechsel) ist "kein Benutzer" nur noch der
+  // kurze Ladezustand vor dem ersten Rollen/Benutzer-Fetch, nie mehr ein bewusster
+  // Vorschau-Modus - deshalb restriktiv statt FULL_PERMISSIONS. Die eigentliche
+  // Sicherheitsgrenze ist ohnehin serverseitig RLS, das hier ist nur UI-Gating.
+  if (!user) return BASE_PERMISSIONS
   if (user.isAdmin) return FULL_PERMISSIONS
 
   const userRoles = roles.filter((r) => user.roleIds.includes(r.id))

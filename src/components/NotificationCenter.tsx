@@ -5,7 +5,6 @@ import { usePermissions } from '../hooks/usePermissions'
 import { useTheme } from '../hooks/useTheme'
 import { formatRelative } from '../lib/format'
 import { categoryOf, isRelevantForUser, NOTIFICATION_CATEGORY_LABEL, NOTIFICATION_CATEGORY_ORDER } from '../lib/notifications'
-import { Button } from './ui'
 
 const TRIGGER_STYLE = {
   start: 'bg-brand',
@@ -190,32 +189,3 @@ export function ThemeToggle() {
   )
 }
 
-export function ResetButton() {
-  const store = useAppStore()
-  const [confirming, setConfirming] = useState(false)
-
-  if (!confirming) {
-    return (
-      <Button variant="ghost" className="px-2.5 py-1.5 text-xs" onClick={() => setConfirming(true)}>
-        Demo zurücksetzen
-      </Button>
-    )
-  }
-  return (
-    <div className="flex items-center gap-1.5">
-      <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => setConfirming(false)}>
-        Abbrechen
-      </Button>
-      <Button
-        variant="danger"
-        className="px-2 py-1 text-xs"
-        onClick={() => {
-          store.resetDemo()
-          setConfirming(false)
-        }}
-      >
-        Wirklich zurücksetzen
-      </Button>
-    </div>
-  )
-}

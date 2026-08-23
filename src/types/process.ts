@@ -531,6 +531,8 @@ export interface Project {
   title: string
   status: InstanceStatus
   customerContactId?: string
+  /** Freitext-Verweis auf die Unterlagenablage - siehe README zur Grenze bei echtem Dateisystemzugriff. */
+  folderNote?: string
   phases: ProjectPhase[]
   /** Projektebene statt je Prozess, weil sich mehrere Prozesse einer Phase eine Ablage teilen. */
   files?: ProjectFile[]
@@ -771,6 +773,25 @@ export interface ChecklistTemplate {
   updatedAt: string
 }
 
+/**
+ * Aufgabe unabhängig von einem laufenden Prozess (Konzept "Aufgabe direkt zuweisen") -
+ * bewusst eine eigenständige Entität statt einer künstlichen Vorlage/Instanz, siehe
+ * TaskList.tsx.
+ */
+export interface AdHocTask {
+  id: string
+  title: string
+  description?: string
+  assignedUserId?: string
+  dueAt?: string
+  priority?: Priority
+  status: 'offen' | 'erledigt'
+  createdByUserId?: string
+  createdAt: string
+  updatedAt: string
+  completedAt?: string
+}
+
 export interface AppData {
   roles: Role[]
   users: User[]
@@ -791,4 +812,5 @@ export interface AppData {
   documentComparisons: DocumentComparison[]
   escalationRules: EscalationRule[]
   automationRules: AutomationRule[]
+  adHocTasks: AdHocTask[]
 }

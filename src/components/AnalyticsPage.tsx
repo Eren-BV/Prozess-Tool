@@ -1,6 +1,13 @@
 import { useMemo, useState } from 'react'
 import clsx from 'clsx'
-import { computeUserPerformance, findDeviationInsights, DELAY_REASON_LABEL } from '../lib/analytics'
+import {
+  computeUserPerformance,
+  computeProjectPerformance,
+  computeStepAdherence,
+  findDeviationInsights,
+  DELAY_REASON_LABEL,
+} from '../lib/analytics'
+import type { StepAdherence } from '../lib/analytics'
 import { computeEscalations, ESCALATION_STAGE_LABEL, ESCALATION_STAGE_ORDER } from '../lib/escalation'
 import { computeCapacityByRole, computeCapacityByTeam } from '../lib/capacity'
 import type { UserCapacity } from '../lib/capacity'
@@ -25,6 +32,7 @@ export function AnalyticsPage({ onOpenPeople }: { onOpenPeople: () => void }) {
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
   const [capacityRoleId, setCapacityRoleId] = useState(store.data.roles[0]?.id ?? '')
   const [capacityTeamId, setCapacityTeamId] = useState(store.data.teams[0]?.id ?? '')
+  const [breakdown, setBreakdown] = useState<'mitarbeiter' | 'projekt' | 'prozess'>('mitarbeiter')
 
   const insights = useMemo(() => findDeviationInsights(store.data.instances), [store.data.instances])
 
@@ -58,6 +66,17 @@ export function AnalyticsPage({ onOpenPeople }: { onOpenPeople: () => void }) {
         .sort((a, b) => b.perf.completedCount - a.perf.completedCount),
     [store.data.instances, store.data.users],
   )
+
+  const projectPerformances = useMemo(
+    () =>
+      store.data.projects
+        .map((project) => ({ project, perf: computeProjectPerformance(store.data.instances, project.id) }))
+        .filter(({ perf }) => perf.completedCount > 0)
+        .sort((a, b) => b.perf.completedCount - a.perf.completedCount),
+    [store.data.instances, store.data.projects],
+  )
+
+  const stepAdherence = useMemo(() => computeStepAdherence(store.data.instances), [store.data.instances])
 
   const costByRole = useMemo(
     () => computeCostByRole(store.data.instances, store.data.roles),
@@ -291,69 +310,201 @@ export function AnalyticsPage({ onOpenPeople }: { onOpenPeople: () => void }) {
       </section>
 
       <section>
-        <h2 className="mb-3 text-sm font-semibold tracking-wide text-ink-faint uppercase">Soll-Ist pro Mitarbeiter</h2>
-        {performances.length === 0 ? (
-          <EmptyState
-            title="Noch keine Daten"
-            detail="Sobald Aufgaben mit Zeiterfassung abgeschlossen werden, erscheint hier die Auswertung."
-          />
-        ) : (
-          <div className="overflow-x-auto rounded-xl border border-line">
-            <table className="w-full min-w-[720px] border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-line bg-surface-2 text-left text-[10px] font-semibold tracking-wide text-ink-faint uppercase">
-                  <th className="px-3 py-2">Mitarbeiter</th>
-                  <th className="px-3 py-2">Abgeschlossen</th>
-                  <th className="px-3 py-2">Soll-Zeit</th>
-                  <th className="px-3 py-2">Ist-Zeit</th>
-                  <th className="px-3 py-2">Abweichung</th>
-                  <th className="px-3 py-2">Termingerecht</th>
-                  <th className="px-3 py-2">Überfällig</th>
-                </tr>
-              </thead>
-              <tbody>
-                {performances.map(({ user, perf }) => (
-                  <tr key={user.id} className="border-b border-line-soft">
-                    <td className="px-3 py-2 font-medium">{user.name}</td>
-                    <td className="px-3 py-2 tabular-nums text-ink-soft">{perf.completedCount}</td>
-                    <td className="px-3 py-2 tabular-nums text-ink-soft">
-                      {perf.timedCount > 0 ? `${Math.round(perf.sollMinutes)} Min.` : '—'}
-                    </td>
-                    <td className="px-3 py-2 tabular-nums text-ink-soft">
-                      {perf.timedCount > 0 ? `${Math.round(perf.istMinutes)} Min.` : '—'}
-                    </td>
-                    <td className="px-3 py-2 tabular-nums">
-                      {perf.deviationPct === undefined ? (
-                        <span className="text-ink-faint">—</span>
-                      ) : (
-                        <span
-                          className={clsx(
-                            'font-medium',
-                            perf.deviationPct > 15
-                              ? 'text-red-600 dark:text-red-400'
-                              : perf.deviationPct < -5
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-ink-soft',
-                          )}
-                        >
-                          {perf.deviationPct > 0 ? '+' : ''}
-                          {Math.round(perf.deviationPct)}%
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2 tabular-nums text-ink-soft">{Math.round(perf.onTimeRate * 100)}%</td>
-                    <td className="px-3 py-2 tabular-nums text-ink-soft">{perf.overdueCount}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold tracking-wide text-ink-faint uppercase">Soll-Ist</h2>
+          <div className="flex rounded-lg bg-surface-2 p-0.5">
+            {BREAKDOWN_TABS.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => setBreakdown(t.key)}
+                className={clsx(
+                  'rounded-md px-3 py-1.5 text-xs font-medium transition',
+                  breakdown === t.key ? 'bg-surface-3 text-ink' : 'text-ink-faint hover:text-ink',
+                )}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
-        )}
+        </div>
+
+        {breakdown === 'mitarbeiter' &&
+          (performances.length === 0 ? (
+            <EmptyState
+              title="Noch keine Daten"
+              detail="Sobald Aufgaben mit Zeiterfassung abgeschlossen werden, erscheint hier die Auswertung."
+            />
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-line">
+              <table className="w-full min-w-[720px] border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-line bg-surface-2 text-left text-[10px] font-semibold tracking-wide text-ink-faint uppercase">
+                    <th className="px-3 py-2">Mitarbeiter</th>
+                    <th className="px-3 py-2">Abgeschlossen</th>
+                    <th className="px-3 py-2">Soll-Zeit</th>
+                    <th className="px-3 py-2">Ist-Zeit</th>
+                    <th className="px-3 py-2">Abweichung</th>
+                    <th className="px-3 py-2">Termingerecht</th>
+                    <th className="px-3 py-2">Überfällig</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {performances.map(({ user, perf }) => (
+                    <tr key={user.id} className="border-b border-line-soft">
+                      <td className="px-3 py-2 font-medium">{user.name}</td>
+                      <td className="px-3 py-2 tabular-nums text-ink-soft">{perf.completedCount}</td>
+                      <td className="px-3 py-2 tabular-nums text-ink-soft">
+                        {perf.timedCount > 0 ? `${Math.round(perf.sollMinutes)} Min.` : '—'}
+                      </td>
+                      <td className="px-3 py-2 tabular-nums text-ink-soft">
+                        {perf.timedCount > 0 ? `${Math.round(perf.istMinutes)} Min.` : '—'}
+                      </td>
+                      <td className="px-3 py-2 tabular-nums">
+                        <DeviationCell value={perf.deviationPct} />
+                      </td>
+                      <td className="px-3 py-2 tabular-nums text-ink-soft">{Math.round(perf.onTimeRate * 100)}%</td>
+                      <td className="px-3 py-2 tabular-nums text-ink-soft">{perf.overdueCount}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
+
+        {breakdown === 'projekt' &&
+          (projectPerformances.length === 0 ? (
+            <EmptyState
+              title="Noch keine Daten"
+              detail="Sobald Aufgaben in einem Bauvorhaben mit Zeiterfassung abgeschlossen werden, erscheint hier die Auswertung."
+            />
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-line">
+              <table className="w-full min-w-[720px] border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-line bg-surface-2 text-left text-[10px] font-semibold tracking-wide text-ink-faint uppercase">
+                    <th className="px-3 py-2">Bauvorhaben</th>
+                    <th className="px-3 py-2">Abgeschlossen</th>
+                    <th className="px-3 py-2">Soll-Zeit</th>
+                    <th className="px-3 py-2">Ist-Zeit</th>
+                    <th className="px-3 py-2">Abweichung</th>
+                    <th className="px-3 py-2">Termingerecht</th>
+                    <th className="px-3 py-2">Überfällig</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {projectPerformances.map(({ project, perf }) => (
+                    <tr key={project.id} className="border-b border-line-soft">
+                      <td className="px-3 py-2 font-medium">{project.title}</td>
+                      <td className="px-3 py-2 tabular-nums text-ink-soft">{perf.completedCount}</td>
+                      <td className="px-3 py-2 tabular-nums text-ink-soft">
+                        {perf.timedCount > 0 ? `${Math.round(perf.sollMinutes)} Min.` : '—'}
+                      </td>
+                      <td className="px-3 py-2 tabular-nums text-ink-soft">
+                        {perf.timedCount > 0 ? `${Math.round(perf.istMinutes)} Min.` : '—'}
+                      </td>
+                      <td className="px-3 py-2 tabular-nums">
+                        <DeviationCell value={perf.deviationPct} />
+                      </td>
+                      <td className="px-3 py-2 tabular-nums text-ink-soft">{Math.round(perf.onTimeRate * 100)}%</td>
+                      <td className="px-3 py-2 tabular-nums text-ink-soft">{perf.overdueCount}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
+
+        {breakdown === 'prozess' &&
+          (stepAdherence.length === 0 ? (
+            <EmptyState
+              title="Noch keine Daten"
+              detail="Sobald Prozessschritte mit Zeiterfassung abgeschlossen werden, erscheint hier, wie genau der Prozess eingehalten wird."
+            />
+          ) : (
+            <StepAdherenceTable entries={stepAdherence} />
+          ))}
+
         <p className="mt-2 text-[11px] leading-relaxed text-ink-faint">
           "Ist-Zeit" stammt aus der Start/Stopp-Zeiterfassung am Schritt - Aufgaben ohne genutzte Zeiterfassung
           fließen nur in Anzahl und Trefferquote ein, nicht in Soll/Ist.
         </p>
       </section>
+    </div>
+  )
+}
+
+const BREAKDOWN_TABS: { key: 'mitarbeiter' | 'projekt' | 'prozess'; label: string }[] = [
+  { key: 'mitarbeiter', label: 'Nach Mitarbeiter' },
+  { key: 'projekt', label: 'Nach Projekt' },
+  { key: 'prozess', label: 'Nach Prozess' },
+]
+
+function DeviationCell({ value }: { value: number | undefined }) {
+  if (value === undefined) return <span className="text-ink-faint">—</span>
+  return (
+    <span
+      className={clsx(
+        'font-medium',
+        value > 15 ? 'text-red-600 dark:text-red-400' : value < -5 ? 'text-emerald-600 dark:text-emerald-400' : 'text-ink-soft',
+      )}
+    >
+      {value > 0 ? '+' : ''}
+      {Math.round(value)}%
+    </span>
+  )
+}
+
+/** Wie genau ein Prozess eingehalten wird: je Vorlage die einzelnen Schritte darunter. */
+function StepAdherenceTable({ entries }: { entries: StepAdherence[] }) {
+  const byTemplate = new Map<string, { templateName: string; steps: StepAdherence[] }>()
+  entries.forEach((e) => {
+    const group = byTemplate.get(e.templateId) ?? { templateName: e.templateName, steps: [] }
+    group.steps.push(e)
+    byTemplate.set(e.templateId, group)
+  })
+
+  return (
+    <div className="space-y-4">
+      {[...byTemplate.values()].map(({ templateName, steps }) => (
+        <div key={templateName} className="overflow-x-auto rounded-xl border border-line">
+          <table className="w-full min-w-[640px] border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-line bg-surface-2 text-left text-[10px] font-semibold tracking-wide text-ink-faint uppercase">
+                <th className="px-3 py-2" colSpan={6}>
+                  {templateName}
+                </th>
+              </tr>
+              <tr className="border-b border-line text-left text-[10px] font-semibold tracking-wide text-ink-faint uppercase">
+                <th className="px-3 py-2">Schritt</th>
+                <th className="px-3 py-2">Durchläufe</th>
+                <th className="px-3 py-2">Soll-Zeit</th>
+                <th className="px-3 py-2">Ist-Zeit</th>
+                <th className="px-3 py-2">Abweichung</th>
+                <th className="px-3 py-2">Termingerecht</th>
+              </tr>
+            </thead>
+            <tbody>
+              {steps.map((s) => (
+                <tr key={s.nodeId} className="border-b border-line-soft">
+                  <td className="px-3 py-2 font-medium">{s.nodeName}</td>
+                  <td className="px-3 py-2 tabular-nums text-ink-soft">{s.runCount}</td>
+                  <td className="px-3 py-2 tabular-nums text-ink-soft">
+                    {s.timedCount > 0 ? `${Math.round(s.sollMinutes)} Min.` : '—'}
+                  </td>
+                  <td className="px-3 py-2 tabular-nums text-ink-soft">
+                    {s.timedCount > 0 ? `${Math.round(s.istMinutes)} Min.` : '—'}
+                  </td>
+                  <td className="px-3 py-2 tabular-nums">
+                    <DeviationCell value={s.deviationPct} />
+                  </td>
+                  <td className="px-3 py-2 tabular-nums text-ink-soft">{Math.round(s.onTimeRate * 100)}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
     </div>
   )
 }

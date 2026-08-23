@@ -4,6 +4,7 @@ import { useAppStore } from '../hooks/useAppStore'
 import { usePermissions } from '../hooks/usePermissions'
 import { createId } from '../lib/id'
 import { formatRelative } from '../lib/format'
+import { AiCreateChecklistDialog } from './AiCreateChecklistDialog'
 import { Badge, Button, Card, EmptyState, Input, SectionTitle } from './ui'
 
 /**
@@ -17,6 +18,7 @@ export function ChecklistLibrary() {
   const store = useAppStore()
   const { can } = usePermissions()
   const [name, setName] = useState('')
+  const [aiOpen, setAiOpen] = useState(false)
 
   const usageOf = (checklistTemplateId: string) =>
     store.data.templates.reduce(
@@ -51,11 +53,18 @@ export function ChecklistLibrary() {
               onKeyDown={(e) => e.key === 'Enter' && add()}
               placeholder="z.B. Fahrzeugprüfung"
             />
-            <Button variant="primary" onClick={add} disabled={!name.trim()} className="shrink-0">
+            <Button onClick={add} disabled={!name.trim()} className="shrink-0">
               Anlegen
+            </Button>
+            <Button variant="primary" onClick={() => setAiOpen(true)} className="shrink-0">
+              Mit KI erstellen
             </Button>
           </div>
         </Card>
+      )}
+
+      {aiOpen && (
+        <AiCreateChecklistDialog onClose={() => setAiOpen(false)} onCreated={() => setAiOpen(false)} />
       )}
 
       {store.data.checklistTemplates.length === 0 ? (
@@ -109,7 +118,19 @@ function ChecklistCard({
             {usage > 0 && <Badge className="bg-brand/15 text-brand">{usage}× verknüpft</Badge>}
           </div>
         </div>
-        <p className="mb-3 text-[11px] text-ink-faint">Zuletzt geändert {formatRelative(template.updatedAt)}</p>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <p className="text-[11px] text-ink-faint">Zuletzt geändert {formatRelative(template.updatedAt)}</p>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => store.publishChecklistVersion(template.id)}
+              className="shrink-0 text-[11px] font-medium text-brand transition hover:underline"
+              title="Erhöht die Version, damit verlinkte Schritte den aktuellen Stand als neu erkennen"
+            >
+              Neue Version veröffentlichen
+            </button>
+          )}
+        </div>
 
         <ul className="space-y-1.5">
           {template.items.map((item) => (

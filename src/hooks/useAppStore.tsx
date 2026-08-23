@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type {
+  AdHocTask,
   AppData,
   AppNotification,
   AutomationRule,
@@ -32,7 +33,7 @@ import type {
   User,
   UserQualification,
 } from '../types/process'
-import { bootstrapData, loadData, saveData } from '../lib/storage'
+import { loadData, saveData } from '../lib/storage'
 import {
   activateInstance,
   completeStep,
@@ -58,6 +59,109 @@ import { compareDocumentVersions } from '../lib/documentAi'
 import { BASE_EXTERNAL_PERMISSIONS } from '../lib/permissions'
 import { matchingRules } from '../lib/automation'
 import type { AutomationEvent } from '../lib/automation'
+import { useAuth } from './useAuth'
+import { supabase } from '../lib/supabaseClient'
+import {
+  mapAdHocTaskFromDb,
+  mapAdHocTaskToDb,
+  mapActivityFromDb,
+  mapActivityToDb,
+  mapAutomationRuleFromDb,
+  mapAutomationRuleToDb,
+  mapChecklistTemplateFromDb,
+  mapChecklistTemplateToDb,
+  mapContactFromDb,
+  mapContactToDb,
+  mapDocumentComparisonFromDb,
+  mapDocumentComparisonToDb,
+  mapEscalationRuleFromDb,
+  mapEscalationRuleToDb,
+  mapNotificationFromDb,
+  mapNotificationToDb,
+  mapProcessInstanceFromDb,
+  mapProcessInstanceToDb,
+  mapProcessTemplateFromDb,
+  mapProcessTemplateToDb,
+  mapProjectFromDb,
+  mapProjectToDb,
+  mapQualificationTypeFromDb,
+  mapQualificationTypeToDb,
+  mapRoleFromDb,
+  mapRoleToDb,
+  mapTeamFromDb,
+  mapTeamToDb,
+  mapUserFromDb,
+  mapUserToDb,
+} from '../lib/supabaseMappers'
+import type {
+  AdHocTaskRow,
+  AutomationRuleRow,
+  ChecklistTemplateRow,
+  ContactRow,
+  DocumentComparisonRow,
+  EscalationRuleRow,
+  NotificationRow,
+  Organization,
+  ProcessInstanceRow,
+  ProcessTemplateRow,
+  ProfileRow,
+  ProjectActivityRow,
+  QualificationTypeRow,
+  ProjectRow,
+  RoleRow,
+  TeamRow,
+  UserRoleRow,
+} from '../lib/supabaseMappers'
+
+// Stabile Referenz für den Rest-des-Renderns-vor-Login-Fallback unten (AppStoreProvider
+// mountet ohnehin nur, wenn AuthGate bereits 'ready' meldet) - ein frisches Objektliteral an
+// der Fallback-Stelle würde bei jedem Render eine neue Referenz erzeugen und den `useMemo`
+// unten unnötig neu berechnen lassen.
+const EMPTY_ORGANIZATION: Organization = { id: '', name: '', joinCode: '' }
+
+/**
+ * Aktivität/Benachrichtigungen referenzieren eine Instanz (instance_id, teils NOT NULL FK) -
+ * `createProject`/`reportProblem` legen Instanz und ihre ersten Benachrichtigungen im selben
+ * lokalen setData an, feuern die beiden Supabase-Inserts aber unabhängig voneinander ab. Der
+ * Diff-Effekt für notifications/project_activity kann deshalb schneller sein als der
+ * Instanz-Insert und an der Fremdschlüssel-Prüfung scheitern (23503) - einmal kurz verzögert
+ * erneut versuchen, statt einen echten Fehler zu zeigen, behebt das robust für jeden Fall
+ * (nicht nur die zwei bekannten), ohne dass die Aktionen selbst voneinander wissen müssten.
+ */
+async function upsertWithRetryOnMissingParent(table: string, rows: Record<string, unknown>[], label: string): Promise<void> {
+  const { error } = await supabase.from(table).upsert(rows)
+  if (!error) return
+  if (error.code === '23503') {
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    const retry = await supabase.from(table).upsert(rows)
+    if (retry.error) console.error(`${label} speichern fehlgeschlagen:`, retry.error.message)
+    return
+  }
+  console.error(`${label} speichern fehlgeschlagen:`, error.message)
+}
+
+/**
+ * Rollen/Benutzer/Teams leben seit Paket 6a in Supabase (Mandantentrennung per RLS), nicht
+ * mehr in `AppData`/localStorage - siehe CLAUDE.md. `roleIds` ist dort eine eigene
+ * user_roles-Zeile je Zuordnung statt eines Arrays auf dem Benutzer; diese Funktion gleicht
+ * eine gewünschte `roleIds`-Liste dorthin ab (nur die tatsächliche Differenz schreiben).
+ */
+async function syncUserRoles(userId: string, roleIds: string[]): Promise<void> {
+  const { data: existing, error: readError } = await supabase.from('user_roles').select('role_id').eq('user_id', userId)
+  if (readError) throw readError
+  const current = new Set((existing ?? []).map((r) => r.role_id as string))
+  const next = new Set(roleIds)
+  const toAdd = roleIds.filter((id) => !current.has(id))
+  const toRemove = [...current].filter((id) => !next.has(id))
+  if (toAdd.length > 0) {
+    const { error } = await supabase.from('user_roles').insert(toAdd.map((role_id) => ({ user_id: userId, role_id })))
+    if (error) throw error
+  }
+  if (toRemove.length > 0) {
+    const { error } = await supabase.from('user_roles').delete().eq('user_id', userId).in('role_id', toRemove)
+    if (error) throw error
+  }
+}
 
 /**
  * Wertet das Wenn-Dann-Regelwerk für ein Ereignis aus und liefert, was zu tun ist - reine
@@ -77,7 +181,9 @@ function runAutomationRules(
     rule.actions.forEach((action) => {
       if (action.kind === 'benachrichtigen' && action.roleId) {
         notifications.push({
-          id: createId('notif'),
+          // Echte UUID statt createId('notif') seit Paket 6d: notifications.id ist eine
+          // Postgres-uuid-Spalte.
+          id: crypto.randomUUID(),
           instanceId: instance.id,
           nodeId: event.node?.id,
           roleId: action.roleId,
@@ -122,6 +228,8 @@ function runAutomationRules(
  */
 export interface AppStore {
   data: AppData
+  /** Mandant der angemeldeten Person (Paket 6a) - roles/users/teams in `data` kommen aus Supabase, gescoped auf diese Organisation. */
+  organization: Organization
 
   // Vorlagen
   createTemplate: (name: string, category: string) => string
@@ -163,28 +271,30 @@ export interface AppStore {
   /** Zieht Start- oder Endpunkt einer bestehenden Kante auf einen anderen Schritt um. */
   reassignEdgeEndpoint: (templateId: string, edgeId: string, end: 'from' | 'to', nodeId: string) => void
 
-  // Rollen, Benutzer, Systeme
-  addRole: (role: Omit<Role, 'id'>) => void
-  updateRole: (id: string, patch: Partial<Role>) => void
-  deleteRole: (id: string) => void
+  // Rollen, Benutzer, Systeme - roles/users/teams sind seit Paket 6a Supabase-Tabellen
+  // (Mandantentrennung per RLS), deshalb async. "Benutzer hinzufügen" gibt es bewusst nicht
+  // mehr als Aktion: neue Kolleg:innen registrieren sich selbst mit dem Einladungscode der
+  // Organisation (`organization.joinCode`) - ein serverseitiges "Admin lädt per E-Mail ein"
+  // bräuchte den service_role-Key, der niemals im Browser landen darf.
+  addRole: (role: Omit<Role, 'id'>) => Promise<void>
+  updateRole: (id: string, patch: Partial<Role>) => Promise<void>
+  deleteRole: (id: string) => Promise<void>
   addSystem: (name: string) => void
-  addUser: (user: Omit<User, 'id'>) => void
-  updateUser: (id: string, patch: Partial<User>) => void
-  deleteUser: (id: string) => void
-  setCurrentUser: (id: string | undefined) => void
+  updateUser: (id: string, patch: Partial<User>) => Promise<void>
+  deleteUser: (id: string) => Promise<void>
 
   // Teams/Abteilungen (Konzept "Teams/Abteilungen")
-  addTeam: (team: Omit<Team, 'id'>) => void
-  updateTeam: (id: string, patch: Partial<Team>) => void
-  deleteTeam: (id: string) => void
+  addTeam: (team: Omit<Team, 'id'>) => Promise<void>
+  updateTeam: (id: string, patch: Partial<Team>) => Promise<void>
+  deleteTeam: (id: string) => Promise<void>
 
   // Qualifikationsmanagement (Konzept "Qualifikationsmanagement")
   addQualificationType: (type: Omit<QualificationType, 'id'>) => void
   updateQualificationType: (id: string, patch: Partial<QualificationType>) => void
   deleteQualificationType: (id: string) => void
-  addUserQualification: (userId: string, qualification: Omit<UserQualification, 'id'>) => void
-  updateUserQualification: (userId: string, qualificationId: string, patch: Partial<UserQualification>) => void
-  deleteUserQualification: (userId: string, qualificationId: string) => void
+  addUserQualification: (userId: string, qualification: Omit<UserQualification, 'id'>) => Promise<void>
+  updateUserQualification: (userId: string, qualificationId: string, patch: Partial<UserQualification>) => Promise<void>
+  deleteUserQualification: (userId: string, qualificationId: string) => Promise<void>
 
   // Kontakte
   addContact: (contact: Omit<Contact, 'id'>) => string
@@ -194,6 +304,8 @@ export interface AppStore {
   // Checklisten-Bibliothek
   addChecklistTemplate: (name: string) => string
   updateChecklistTemplate: (id: string, patch: Partial<ChecklistTemplate>) => void
+  /** Erhöht `.version` gezielt - siehe Kommentar an der Implementierung. */
+  publishChecklistVersion: (id: string) => void
   deleteChecklistTemplate: (id: string) => void
   /** Kopiert die aktuellen Bibliotheks-Punkte in den Schritt und merkt sich Herkunft + Version. */
   applyChecklistTemplate: (processTemplateId: string, nodeId: string, checklistTemplateId: string) => void
@@ -236,9 +348,16 @@ export interface AppStore {
   markAllNotificationsRead: () => void
 
   // Projektphasen & Projektakte (Konzept "Projektphasen/Meilensteine", "Projektakte")
-  createProjectContainer: (title: string, customerContactId?: string) => string
+  createProjectContainer: (title: string, customerContactId?: string, folderNote?: string) => string
   updateProjectContainer: (id: string, patch: Partial<Project>) => void
   deleteProjectContainer: (id: string) => void
+
+  // Eigenständige Aufgaben (unabhängig von Prozessen)
+  addAdHocTask: (task: Pick<AdHocTask, 'title' | 'description' | 'assignedUserId' | 'dueAt' | 'priority'>) => string
+  updateAdHocTask: (id: string, patch: Partial<AdHocTask>) => void
+  completeAdHocTask: (id: string) => void
+  reopenAdHocTask: (id: string) => void
+  deleteAdHocTask: (id: string) => void
   addPhase: (projectId: string, name: string) => void
   updatePhase: (projectId: string, phaseId: string, patch: Partial<ProjectPhase>) => void
   deletePhase: (projectId: string, phaseId: string) => void
@@ -277,8 +396,6 @@ export interface AppStore {
   addAutomationRule: (rule: Omit<AutomationRule, 'id' | 'createdAt'>) => void
   updateAutomationRule: (id: string, patch: Partial<AutomationRule>) => void
   deleteAutomationRule: (id: string) => void
-
-  resetDemo: () => void
 }
 
 const StoreContext = createContext<AppStore | null>(null)
@@ -287,10 +404,61 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<AppData>(() => loadData())
   const synced = useRef(false)
 
-  // Beim ersten Rendern einmal nachrechnen: abgelaufene Wartezeiten und inzwischen
-  // überfällige Aufgaben werden so beim Öffnen der App sichtbar.
+  // AppStoreProvider wird ausschließlich von AuthGate gerendert, sobald dessen Status 'ready'
+  // ist - der Fallback auf '' greift also praktisch nie, dient nur der Typsicherheit ohne
+  // gegen die Rules of Hooks zu verstoßen (kein bedingtes Return vor den Hooks oben).
+  const auth = useAuth()
+  const organizationId = auth.status === 'ready' ? auth.organization.id : ''
+  const authUserId = auth.status === 'ready' ? auth.userId : ''
+  const organization: Organization = auth.status === 'ready' ? auth.organization : EMPTY_ORGANIZATION
+  const [orgDataLoaded, setOrgDataLoaded] = useState(false)
+  const [contentDataLoaded, setContentDataLoaded] = useState(false)
+  const [instancesLoaded, setInstancesLoaded] = useState(false)
+  const [projectsLoaded, setProjectsLoaded] = useState(false)
+  const [adHocTasksLoaded, setAdHocTasksLoaded] = useState(false)
+  const [rulesLoaded, setRulesLoaded] = useState(false)
+  const [activityLoaded, setActivityLoaded] = useState(false)
+  // Letzter bekannter Stand von activity/notifications - für den Diff-Effekt weiter unten
+  // (erkennt neue/geänderte Einträge, um sie nach Supabase zu schreiben). Hier oben deklariert,
+  // weil sowohl der Fetch-Effekt als auch der Diff-Effekt sie brauchen.
+  const prevActivityRef = useRef<ProjectActivityEntry[]>([])
+  const prevNotificationsRef = useRef<AppNotification[]>([])
+
+  // Debounced Hintergrund-Persistenz für hochfrequent bearbeitete Entitäten (v.a. der
+  // Prozess-Editor: Namensfeld ist direkt an updateTemplate gebunden, schreibt also bei jedem
+  // Tastendruck). Lokaler State bleibt wie bisher synchron/optimistisch für sofortiges UI-
+  // Feedback; ein Netzwerk-Write pro Tastendruck wäre spürbar träge und unnötige Serverlast.
+  // Mehrere schnelle Änderungen an derselben Zeile werden zu einem Schreibvorgang zusammengefasst.
+  // Weit oben deklariert (vor allen Effekten), weil bereits der Mount-Resync-Effekt unten sie braucht.
+  const pendingWrites = useRef(new Map<string, { patch: Record<string, unknown>; timer: ReturnType<typeof setTimeout> }>())
+  const schedulePersist = useCallback((table: string, id: string, patch: Record<string, unknown>, delay = 600) => {
+    const key = `${table}:${id}`
+    const existing = pendingWrites.current.get(key)
+    if (existing) clearTimeout(existing.timer)
+    const merged = { ...(existing?.patch ?? {}), ...patch }
+    const timer = setTimeout(() => {
+      pendingWrites.current.delete(key)
+      supabase
+        .from(table)
+        .update(merged)
+        .eq('id', id)
+        .then(({ error }) => {
+          if (error) console.error(`Speichern fehlgeschlagen (${table}/${id}):`, error.message)
+        })
+    }, delay)
+    pendingWrites.current.set(key, { patch: merged, timer })
+  }, [])
+
+  // Einmal nachrechnen, sobald die echten Instanzen aus Supabase geladen sind (nicht beim
+  // allerersten Rendern wie vor Paket 6c - da stünde in `data.instances` noch der lokale
+  // Platzhalter, jede Berechnung darauf würde vom anschließenden Supabase-Fetch ohnehin
+  // überschrieben): abgelaufene Wartezeiten und inzwischen überfällige Aufgaben werden so beim
+  // Öffnen der App sichtbar. Geänderte Instanzen werden zusätzlich persistiert (schedulePersist)
+  // - sonst würde z.B. `overdueNotifiedAt` nur lokal gesetzt und bei jedem Reload / auf jedem
+  // anderen Gerät erneut als "gerade überfällig geworden" erkannt (Automatisierungsregeln
+  // würden mehrfach statt einmal auslösen).
   useEffect(() => {
-    if (synced.current) return
+    if (!instancesLoaded || synced.current) return
     synced.current = true
     setData((prev) => {
       const { instances, notifications } = resyncAll(prev.instances, prev.roles)
@@ -319,24 +487,390 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         })
       })
 
+      finalInstances.forEach((instance, index) => {
+        if (instance !== prev.instances[index]) schedulePersist('process_instances', instance.id, mapProcessInstanceToDb(instance))
+      })
+
       const allNotifications = [...notifications, ...autoNotifications]
       if (allNotifications.length === 0 && finalInstances === instances) return { ...prev, instances: finalInstances }
       return { ...prev, instances: finalInstances, notifications: [...allNotifications, ...prev.notifications], activity: autoActivity }
     })
-  }, [])
+  }, [instancesLoaded, schedulePersist])
 
   useEffect(() => {
     saveData(data)
   }, [data])
 
-  const patchTemplate = useCallback((id: string, patch: Partial<ProcessTemplate>) => {
-    setData((prev) => ({
-      ...prev,
-      templates: prev.templates.map((t) =>
-        t.id === id ? { ...t, ...patch, updatedAt: new Date().toISOString() } : t,
-      ),
-    }))
-  }, [])
+  // Rollen/Benutzer/Teams laden + live synchron halten (Paket 6a). Bei jeder Änderung an einer
+  // der vier Tabellen wird bewusst komplett neu geladen statt das Realtime-Payload einzeln
+  // einzupflegen - bei Organisationsgröße (Dutzende, nicht Tausende Zeilen) ist das die
+  // einfachere, weniger fehleranfällige Variante, siehe Plan dieser Sitzung.
+  useEffect(() => {
+    if (!organizationId) return
+    let cancelled = false
+
+    async function loadOrgData() {
+      const [{ data: roleRows }, { data: teamRows }, { data: profileRows }, { data: userRoleRows }] = await Promise.all([
+        supabase.from('roles').select('*').eq('organization_id', organizationId),
+        supabase.from('teams').select('*').eq('organization_id', organizationId),
+        supabase.from('profiles').select('*').eq('organization_id', organizationId),
+        supabase.from('user_roles').select('*'),
+      ])
+      if (cancelled) return
+      const roles = ((roleRows ?? []) as RoleRow[]).map(mapRoleFromDb)
+      const teams = ((teamRows ?? []) as TeamRow[]).map(mapTeamFromDb)
+      const userRoles = (userRoleRows ?? []) as UserRoleRow[]
+      const users = ((profileRows ?? []) as ProfileRow[]).map((p) => mapUserFromDb(p, userRoles))
+      setData((prev) => ({ ...prev, roles, teams, users, currentUserId: authUserId }))
+      setOrgDataLoaded(true)
+    }
+
+    loadOrgData()
+
+    const channel = supabase
+      .channel(`org-${organizationId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'roles', filter: `organization_id=eq.${organizationId}` }, loadOrgData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'teams', filter: `organization_id=eq.${organizationId}` }, loadOrgData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles', filter: `organization_id=eq.${organizationId}` }, loadOrgData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'user_roles' }, loadOrgData)
+      .subscribe()
+
+    return () => {
+      cancelled = true
+      supabase.removeChannel(channel)
+    }
+  }, [organizationId, authUserId])
+
+  // Kontakte/Checklisten-Bibliothek/Prozessvorlagen laden + live synchron halten (Paket 6b).
+  // Gleiches "bei Änderung komplett neu laden"-Muster wie oben.
+  useEffect(() => {
+    if (!organizationId) return
+    let cancelled = false
+
+    async function loadContentData() {
+      const [{ data: contactRows }, { data: checklistRows }, { data: templateRows }] = await Promise.all([
+        supabase.from('contacts').select('*').eq('organization_id', organizationId),
+        supabase.from('checklist_templates').select('*').eq('organization_id', organizationId),
+        supabase.from('process_templates').select('*').eq('organization_id', organizationId),
+      ])
+      if (cancelled) return
+      const contacts = ((contactRows ?? []) as ContactRow[]).map(mapContactFromDb)
+      const checklistTemplates = ((checklistRows ?? []) as ChecklistTemplateRow[]).map(mapChecklistTemplateFromDb)
+      const templates = ((templateRows ?? []) as ProcessTemplateRow[]).map(mapProcessTemplateFromDb)
+      setData((prev) => ({ ...prev, contacts, checklistTemplates, templates }))
+      setContentDataLoaded(true)
+    }
+
+    loadContentData()
+
+    const channel = supabase
+      .channel(`org-content-${organizationId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'contacts', filter: `organization_id=eq.${organizationId}` },
+        loadContentData,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'checklist_templates', filter: `organization_id=eq.${organizationId}` },
+        loadContentData,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'process_templates', filter: `organization_id=eq.${organizationId}` },
+        loadContentData,
+      )
+      .subscribe()
+
+    return () => {
+      cancelled = true
+      supabase.removeChannel(channel)
+    }
+  }, [organizationId])
+
+  // Prozessinstanzen laden + live synchron halten (Paket 6c) - eigener Effekt statt im
+  // Content-Effekt oben, damit ein Instanz-Update (potenziell häufiger als Vorlagen-Änderungen:
+  // jeder Schrittabschluss, jede Zeiterfassung) nicht bei jedem Mal auch Kontakte/Checklisten/
+  // Vorlagen neu lädt. (instancesLoaded-State steht weiter oben, der Mount-Resync-Effekt braucht ihn früher.)
+  useEffect(() => {
+    if (!organizationId) return
+    let cancelled = false
+
+    async function loadInstances() {
+      const { data: rows } = await supabase.from('process_instances').select('*').eq('organization_id', organizationId)
+      if (cancelled) return
+      const instances = ((rows ?? []) as ProcessInstanceRow[]).map(mapProcessInstanceFromDb)
+      setData((prev) => ({ ...prev, instances }))
+      setInstancesLoaded(true)
+    }
+
+    loadInstances()
+
+    const channel = supabase
+      .channel(`org-instances-${organizationId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'process_instances', filter: `organization_id=eq.${organizationId}` },
+        loadInstances,
+      )
+      .subscribe()
+
+    return () => {
+      cancelled = true
+      supabase.removeChannel(channel)
+    }
+  }, [organizationId])
+
+  // Projekte laden + live synchron halten (Paket 6d).
+  useEffect(() => {
+    if (!organizationId) return
+    let cancelled = false
+
+    async function loadProjects() {
+      const { data: rows } = await supabase.from('projects').select('*').eq('organization_id', organizationId)
+      if (cancelled) return
+      const projects = ((rows ?? []) as ProjectRow[]).map(mapProjectFromDb)
+      setData((prev) => ({ ...prev, projects }))
+      setProjectsLoaded(true)
+    }
+
+    loadProjects()
+
+    const channel = supabase
+      .channel(`org-projects-${organizationId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'projects', filter: `organization_id=eq.${organizationId}` },
+        loadProjects,
+      )
+      .subscribe()
+
+    return () => {
+      cancelled = true
+      supabase.removeChannel(channel)
+    }
+  }, [organizationId])
+
+  // Eigenständige Aufgaben laden + live synchron halten (Paket 6e) - eigener Effekt statt im
+  // Projekte-Effekt oben, andere Tabelle, kein fachlicher Zusammenhang.
+  useEffect(() => {
+    if (!organizationId) return
+    let cancelled = false
+
+    async function loadAdHocTasks() {
+      const { data: rows } = await supabase.from('ad_hoc_tasks').select('*').eq('organization_id', organizationId)
+      if (cancelled) return
+      const adHocTasks = ((rows ?? []) as AdHocTaskRow[]).map(mapAdHocTaskFromDb)
+      setData((prev) => ({ ...prev, adHocTasks }))
+      setAdHocTasksLoaded(true)
+    }
+
+    loadAdHocTasks()
+
+    const channel = supabase
+      .channel(`org-adhoc-tasks-${organizationId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ad_hoc_tasks', filter: `organization_id=eq.${organizationId}` },
+        loadAdHocTasks,
+      )
+      .subscribe()
+
+    return () => {
+      cancelled = true
+      supabase.removeChannel(channel)
+    }
+  }, [organizationId])
+
+  // Eskalations-/Automatisierungsregeln, Dokumentenvergleiche, Systeme, Qualifikationstypen
+  // laden + live synchron halten (Paket 6d) - niedrige Änderungsfrequenz, deshalb in einem
+  // gemeinsamen Effekt.
+  useEffect(() => {
+    if (!organizationId) return
+    let cancelled = false
+
+    async function loadRules() {
+      const [{ data: escRows }, { data: autoRows }, { data: cmpRows }, { data: sysRows }, { data: qualRows }] = await Promise.all([
+        supabase.from('escalation_rules').select('*').eq('organization_id', organizationId),
+        supabase.from('automation_rules').select('*').eq('organization_id', organizationId),
+        supabase.from('document_comparisons').select('*').eq('organization_id', organizationId),
+        supabase.from('systems').select('*').eq('organization_id', organizationId),
+        supabase.from('qualification_types').select('*').eq('organization_id', organizationId),
+      ])
+      if (cancelled) return
+      const escalationRules = ((escRows ?? []) as EscalationRuleRow[]).map(mapEscalationRuleFromDb)
+      const automationRules = ((autoRows ?? []) as AutomationRuleRow[]).map(mapAutomationRuleFromDb)
+      const documentComparisons = ((cmpRows ?? []) as DocumentComparisonRow[]).map(mapDocumentComparisonFromDb)
+      const systems = ((sysRows ?? []) as { name: string }[]).map((r) => r.name).sort()
+      const qualificationTypes = ((qualRows ?? []) as QualificationTypeRow[]).map(mapQualificationTypeFromDb)
+      setData((prev) => ({ ...prev, escalationRules, automationRules, documentComparisons, systems, qualificationTypes }))
+      setRulesLoaded(true)
+    }
+
+    loadRules()
+
+    const channel = supabase
+      .channel(`org-rules-${organizationId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'escalation_rules', filter: `organization_id=eq.${organizationId}` },
+        loadRules,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'automation_rules', filter: `organization_id=eq.${organizationId}` },
+        loadRules,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'document_comparisons', filter: `organization_id=eq.${organizationId}` },
+        loadRules,
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'systems', filter: `organization_id=eq.${organizationId}` }, loadRules)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'qualification_types', filter: `organization_id=eq.${organizationId}` },
+        loadRules,
+      )
+      .subscribe()
+
+    return () => {
+      cancelled = true
+      supabase.removeChannel(channel)
+    }
+  }, [organizationId])
+
+  // Aktivität + Benachrichtigungen: Fetch + Realtime wie oben, ZUSÄTZLICH ein Diff-Effekt
+  // weiter unten, der lokale Änderungen zurückschreibt. Grund für die Sonderbehandlung: anders
+  // als templates/instances/projects gibt es hier keinen gemeinsamen patchX-Helfer, an dem alle
+  // Schreibzugriffe vorbeikommen - rund 15 verstreute Aktionen (Kommentare, Änderungen,
+  // Freigaben, Dokumentversionen, Automatisierungs-Ereignisse, ...) hängen Einträge direkt per
+  // setData an `prev.activity`/`prev.notifications` an. Jede einzeln umzubauen wäre viel
+  // fehleranfälliger als ein Effekt, der die beiden Arrays beobachtet und Neues/Geändertes
+  // synchronisiert. `prevActivityRef`/`prevNotificationsRef` werden hier UND im Diff-Effekt
+  // verwendet, deshalb weiter oben im Komponentenkörper deklariert (vor beiden Effekten).
+  useEffect(() => {
+    if (!organizationId) return
+    let cancelled = false
+
+    async function loadActivityAndNotifications() {
+      const [{ data: activityRows }, { data: notificationRows }] = await Promise.all([
+        supabase.from('project_activity').select('*').eq('organization_id', organizationId).order('at', { ascending: false }),
+        supabase
+          .from('notifications')
+          .select('*')
+          .eq('organization_id', organizationId)
+          .order('created_at', { ascending: false })
+          .limit(200),
+      ])
+      if (cancelled) return
+      const activity = ((activityRows ?? []) as ProjectActivityRow[]).map(mapActivityFromDb)
+      const notifications = ((notificationRows ?? []) as NotificationRow[]).map(mapNotificationFromDb)
+      // Verhindert, dass der Diff-Effekt unten die gerade frisch geladenen Zeilen für "neu"
+      // hält und sie postwendend wieder hochschreibt (upsert wäre harmlos, aber unnötig).
+      prevActivityRef.current = activity
+      prevNotificationsRef.current = notifications
+      setData((prev) => ({ ...prev, activity, notifications }))
+      setActivityLoaded(true)
+    }
+
+    loadActivityAndNotifications()
+
+    const channel = supabase
+      .channel(`org-activity-${organizationId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'project_activity', filter: `organization_id=eq.${organizationId}` },
+        loadActivityAndNotifications,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'notifications', filter: `organization_id=eq.${organizationId}` },
+        loadActivityAndNotifications,
+      )
+      .subscribe()
+
+    return () => {
+      cancelled = true
+      supabase.removeChannel(channel)
+    }
+  }, [organizationId])
+
+  // Diff-Effekt zu obigem Fetch: vergleicht Inhalt (nicht Referenz - ein Realtime-Refetch oben
+  // erzeugt bei jedem Lauf neue Array-Referenzen mit gleichem Inhalt, das darf keine
+  // Endlosschleife auslösen) gegen den zuletzt bekannten Stand und schreibt nur echte
+  // Neuzugänge/Änderungen nach Supabase.
+  useEffect(() => {
+    if (!organizationId) return
+    const prevById = new Map(prevActivityRef.current.map((a) => [a.id, a]))
+    const changed = data.activity.filter((a) => {
+      const before = prevById.get(a.id)
+      return !before || JSON.stringify(before) !== JSON.stringify(a)
+    })
+    prevActivityRef.current = data.activity
+    if (changed.length === 0) return
+    upsertWithRetryOnMissingParent(
+      'project_activity',
+      changed.map((a) => mapActivityToDb(a, organizationId)),
+      'Aktivität',
+    )
+  }, [data.activity, organizationId])
+
+  useEffect(() => {
+    if (!organizationId) return
+    const prevById = new Map(prevNotificationsRef.current.map((n) => [n.id, n]))
+    const changed = data.notifications.filter((n) => {
+      const before = prevById.get(n.id)
+      return !before || JSON.stringify(before) !== JSON.stringify(n)
+    })
+    prevNotificationsRef.current = data.notifications
+    if (changed.length === 0) return
+    upsertWithRetryOnMissingParent(
+      'notifications',
+      changed.map((n) => mapNotificationToDb(n, organizationId)),
+      'Benachrichtigung',
+    )
+  }, [data.notifications, organizationId])
+
+  const patchProject = useCallback(
+    (id: string, patch: Partial<Project>) => {
+      let nextProject: Project | undefined
+      setData((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => {
+          if (p.id !== id) return p
+          nextProject = { ...p, ...patch, updatedAt: new Date().toISOString() }
+          return nextProject
+        }),
+      }))
+      if (nextProject) schedulePersist('projects', id, mapProjectToDb(nextProject))
+    },
+    [schedulePersist],
+  )
+
+  const patchTemplate = useCallback(
+    (id: string, patch: Partial<ProcessTemplate>) => {
+      const patchWithTimestamp = { ...patch, updatedAt: new Date().toISOString() }
+      setData((prev) => ({
+        ...prev,
+        templates: prev.templates.map((t) => (t.id === id ? { ...t, ...patchWithTimestamp } : t)),
+      }))
+      schedulePersist('process_templates', id, mapProcessTemplateToDb(patchWithTimestamp))
+    },
+    [schedulePersist],
+  )
+
+  const patchAdHocTask = useCallback(
+    (id: string, patch: Partial<AdHocTask>) => {
+      const patchWithTimestamp = { ...patch, updatedAt: new Date().toISOString() }
+      setData((prev) => ({
+        ...prev,
+        adHocTasks: prev.adHocTasks.map((t) => (t.id === id ? { ...t, ...patchWithTimestamp } : t)),
+      }))
+      schedulePersist('ad_hoc_tasks', id, mapAdHocTaskToDb(patchWithTimestamp))
+    },
+    [schedulePersist],
+  )
 
   const store = useMemo<AppStore>(() => {
     const pushNotifications = (prev: AppData, incoming: AppNotification[]): AppNotification[] =>
@@ -356,7 +890,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       return [entry, ...prev.activity]
     }
 
-    /** Wendet eine Engine-Funktion auf eine Instanz an und schreibt Ergebnis + Meldungen zurück. */
+    /**
+     * Wendet eine Engine-Funktion auf eine Instanz an und schreibt Ergebnis + Meldungen zurück.
+     * Persistiert die berechnete Instanz zusätzlich (debounced) nach Supabase (Paket 6c) -
+     * notifications/activity bleiben vorerst lokal (Phase 4).
+     */
     const patchInstance = (
       instanceId: string,
       fn: (instance: ProcessInstance) => { instance: ProcessInstance; notifications: AppNotification[] },
@@ -370,6 +908,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const event = automationEvent?.(result.instance)
         const auto = event ? runAutomationRules(prev.automationRules, event) : undefined
         const finalInstance = auto?.instance ?? result.instance
+        schedulePersist('process_instances', instanceId, mapProcessInstanceToDb(finalInstance))
         return {
           ...prev,
           instances: prev.instances.map((i) => (i.id === instanceId ? finalInstance : i)),
@@ -379,7 +918,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       })
     }
 
-    /** Für Engine-Funktionen ohne Benachrichtigungen (reine State-Transformation). */
+    /** Für Engine-Funktionen ohne Benachrichtigungen (reine State-Transformation) - persistiert wie patchInstance. */
     const mapInstance = (
       instanceId: string,
       fn: (instance: ProcessInstance) => ProcessInstance,
@@ -389,6 +928,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const target = prev.instances.find((i) => i.id === instanceId)
         if (!target) return prev
         const result = fn(target)
+        schedulePersist('process_instances', instanceId, mapProcessInstanceToDb(result))
         return {
           ...prev,
           instances: prev.instances.map((i) => (i.id === instanceId ? result : i)),
@@ -401,7 +941,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       data,
 
       createTemplate(name, category) {
-        const id = createId('tpl')
+        // ID clientseitig erzeugt (statt DB-Default), damit sie synchron zurückgegeben werden
+        // kann - Aufrufer (z.B. ProcessList.tsx) navigieren direkt zum neuen Editor, ohne auf
+        // den Netzwerk-Insert zu warten. Optimistisches lokales Update + Insert im Hintergrund,
+        // gleiches Muster wie patchTemplate.
+        const id = crypto.randomUUID()
         const now = new Date().toISOString()
         const startId = `${id}-start`
         const template: ProcessTemplate = {
@@ -427,6 +971,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           updatedAt: now,
         }
         setData((prev) => ({ ...prev, templates: [template, ...prev.templates] }))
+        supabase
+          .from('process_templates')
+          .insert(mapProcessTemplateToDb(template, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Vorlage anlegen fehlgeschlagen:', error.message)
+          })
         return id
       },
 
@@ -435,7 +985,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       duplicateTemplate(id) {
         const source = data.templates.find((t) => t.id === id)
         if (!source) return undefined
-        const newId = createId('tpl')
+        const newId = crypto.randomUUID()
         // IDs aller Knoten und Kanten neu vergeben, sonst teilen sich Kopie und Original
         // dieselben Schlüssel und Instanzen würden auf die falsche Vorlage zeigen.
         const idMap = new Map(source.nodes.map((n) => [n.id, `${newId}-${n.id.split('-').pop()}`]))
@@ -461,11 +1011,24 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           })),
         }
         setData((prev) => ({ ...prev, templates: [copy, ...prev.templates] }))
+        supabase
+          .from('process_templates')
+          .insert(mapProcessTemplateToDb(copy, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Vorlage duplizieren fehlgeschlagen:', error.message)
+          })
         return newId
       },
 
       deleteTemplate(id) {
         setData((prev) => ({ ...prev, templates: prev.templates.filter((t) => t.id !== id) }))
+        supabase
+          .from('process_templates')
+          .delete()
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Vorlage löschen fehlgeschlagen:', error.message)
+          })
       },
 
       replaceGraph(id, nodes, edges) {
@@ -481,7 +1044,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       createTemplateFromVersion(id) {
         const source = data.templates.find((t) => t.id === id)
         if (!source) return undefined
-        const newId = createId('tpl')
+        const newId = crypto.randomUUID()
         const idMap = new Map(source.nodes.map((n) => [n.id, `${newId}-${n.id.split('-').pop()}`]))
         const now = new Date().toISOString()
         const copy: ProcessTemplate = {
@@ -508,6 +1071,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           })),
         }
         setData((prev) => ({ ...prev, templates: [copy, ...prev.templates] }))
+        supabase
+          .from('process_templates')
+          .insert(mapProcessTemplateToDb(copy, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Vorlage aus Version erstellen fehlgeschlagen:', error.message)
+          })
         return newId
       },
 
@@ -547,237 +1116,168 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       acknowledgeTemplateVersion(templateId) {
         const userId = data.currentUserId
         if (!userId) return
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) => {
-            if (t.id !== templateId) return t
-            if ((t.readAcknowledgments ?? []).some((a) => a.userId === userId)) return t
-            return {
-              ...t,
-              readAcknowledgments: [...(t.readAcknowledgments ?? []), { userId, acknowledgedAt: new Date().toISOString() }],
-            }
-          }),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        if ((template.readAcknowledgments ?? []).some((a) => a.userId === userId)) return
+        patchTemplate(templateId, {
+          readAcknowledgments: [...(template.readAcknowledgments ?? []), { userId, acknowledgedAt: new Date().toISOString() }],
+        })
       },
 
       addSuggestion(templateId, suggestion) {
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
         const entry: ImprovementSuggestion = { ...suggestion, id: createId('vorschlag'), createdAt: new Date().toISOString(), status: 'offen' }
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) => (t.id === templateId ? { ...t, suggestions: [...(t.suggestions ?? []), entry] } : t)),
-        }))
+        patchTemplate(templateId, { suggestions: [...(template.suggestions ?? []), entry] })
       },
 
       updateSuggestion(templateId, suggestionId, patch) {
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) =>
-            t.id === templateId
-              ? { ...t, suggestions: (t.suggestions ?? []).map((s) => (s.id === suggestionId ? { ...s, ...patch } : s)) }
-              : t,
-          ),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        patchTemplate(templateId, {
+          suggestions: (template.suggestions ?? []).map((s) => (s.id === suggestionId ? { ...s, ...patch } : s)),
+        })
       },
 
       deleteSuggestion(templateId, suggestionId) {
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) =>
-            t.id === templateId ? { ...t, suggestions: (t.suggestions ?? []).filter((s) => s.id !== suggestionId) } : t,
-          ),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        patchTemplate(templateId, { suggestions: (template.suggestions ?? []).filter((s) => s.id !== suggestionId) })
       },
 
       addTemplateRisk(templateId, risk) {
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
         const now = new Date().toISOString()
         const entry: Risk = { ...risk, id: createId('risiko'), createdAt: now, updatedAt: now }
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) => (t.id === templateId ? { ...t, risks: [...(t.risks ?? []), entry] } : t)),
-        }))
+        patchTemplate(templateId, { risks: [...(template.risks ?? []), entry] })
       },
 
       updateTemplateRisk(templateId, riskId, patch) {
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) =>
-            t.id === templateId
-              ? { ...t, risks: (t.risks ?? []).map((r) => (r.id === riskId ? { ...r, ...patch, updatedAt: new Date().toISOString() } : r)) }
-              : t,
-          ),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        patchTemplate(templateId, {
+          risks: (template.risks ?? []).map((r) => (r.id === riskId ? { ...r, ...patch, updatedAt: new Date().toISOString() } : r)),
+        })
       },
 
       deleteTemplateRisk(templateId, riskId) {
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) => (t.id === templateId ? { ...t, risks: (t.risks ?? []).filter((r) => r.id !== riskId) } : t)),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        patchTemplate(templateId, { risks: (template.risks ?? []).filter((r) => r.id !== riskId) })
       },
 
       addProjectRisk(projectId, risk) {
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return
         const now = new Date().toISOString()
         const entry: Risk = { ...risk, id: createId('risiko'), createdAt: now, updatedAt: now }
-        setData((prev) => ({
-          ...prev,
-          projects: prev.projects.map((p) => (p.id === projectId ? { ...p, risks: [...(p.risks ?? []), entry] } : p)),
-        }))
+        patchProject(projectId, { risks: [...(project.risks ?? []), entry] })
       },
 
       updateProjectRisk(projectId, riskId, patch) {
-        setData((prev) => ({
-          ...prev,
-          projects: prev.projects.map((p) =>
-            p.id === projectId
-              ? { ...p, risks: (p.risks ?? []).map((r) => (r.id === riskId ? { ...r, ...patch, updatedAt: new Date().toISOString() } : r)) }
-              : p,
-          ),
-        }))
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return
+        patchProject(projectId, {
+          risks: (project.risks ?? []).map((r) => (r.id === riskId ? { ...r, ...patch, updatedAt: new Date().toISOString() } : r)),
+        })
       },
 
       deleteProjectRisk(projectId, riskId) {
-        setData((prev) => ({
-          ...prev,
-          projects: prev.projects.map((p) => (p.id === projectId ? { ...p, risks: (p.risks ?? []).filter((r) => r.id !== riskId) } : p)),
-        }))
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return
+        patchProject(projectId, { risks: (project.risks ?? []).filter((r) => r.id !== riskId) })
       },
 
       addNode(templateId, node) {
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) =>
-            t.id === templateId
-              ? { ...t, nodes: [...t.nodes, node], updatedAt: new Date().toISOString() }
-              : t,
-          ),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        patchTemplate(templateId, { nodes: [...template.nodes, node] })
       },
 
       updateNode(templateId, nodeId, patch) {
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) =>
-            t.id === templateId
-              ? {
-                  ...t,
-                  nodes: t.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)),
-                  updatedAt: new Date().toISOString(),
-                }
-              : t,
-          ),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        patchTemplate(templateId, { nodes: template.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)) })
       },
 
       deleteNode(templateId, nodeId) {
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) =>
-            t.id === templateId
-              ? {
-                  ...t,
-                  nodes: t.nodes.filter((n) => n.id !== nodeId),
-                  // Kanten mitlöschen, sonst blieben Verbindungen ins Leere zurück.
-                  edges: t.edges.filter((e) => e.from !== nodeId && e.to !== nodeId),
-                  updatedAt: new Date().toISOString(),
-                }
-              : t,
-          ),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        patchTemplate(templateId, {
+          nodes: template.nodes.filter((n) => n.id !== nodeId),
+          // Kanten mitlöschen, sonst blieben Verbindungen ins Leere zurück.
+          edges: template.edges.filter((e) => e.from !== nodeId && e.to !== nodeId),
+        })
       },
 
       addEdge(templateId, from, to, label) {
         if (from === to) return
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) => {
-            if (t.id !== templateId) return t
-            // Doppelte Verbindungen zwischen denselben zwei Schritten vermeiden.
-            if (t.edges.some((e) => e.from === from && e.to === to)) return t
-            return {
-              ...t,
-              edges: [...t.edges, { id: createId('edge'), from, to, label }],
-              updatedAt: new Date().toISOString(),
-            }
-          }),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        // Doppelte Verbindungen zwischen denselben zwei Schritten vermeiden.
+        if (template.edges.some((e) => e.from === from && e.to === to)) return
+        patchTemplate(templateId, { edges: [...template.edges, { id: createId('edge'), from, to, label }] })
       },
 
       updateEdge(templateId, edgeId, patch) {
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) =>
-            t.id === templateId
-              ? {
-                  ...t,
-                  edges: t.edges.map((e) => (e.id === edgeId ? { ...e, ...patch } : e)),
-                  updatedAt: new Date().toISOString(),
-                }
-              : t,
-          ),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        patchTemplate(templateId, { edges: template.edges.map((e) => (e.id === edgeId ? { ...e, ...patch } : e)) })
       },
 
       deleteEdge(templateId, edgeId) {
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) =>
-            t.id === templateId
-              ? { ...t, edges: t.edges.filter((e) => e.id !== edgeId), updatedAt: new Date().toISOString() }
-              : t,
-          ),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        patchTemplate(templateId, { edges: template.edges.filter((e) => e.id !== edgeId) })
       },
 
       reassignEdgeEndpoint(templateId, edgeId, end, nodeId) {
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) => {
-            if (t.id !== templateId) return t
-            const edge = t.edges.find((e) => e.id === edgeId)
-            if (!edge) return t
-            const other = end === 'from' ? edge.to : edge.from
-            // Kein Selbstbezug und keine Dopplung einer bereits vorhandenen Verbindung.
-            if (nodeId === other) return t
-            const wouldDuplicate = t.edges.some(
-              (e) =>
-                e.id !== edgeId &&
-                e.from === (end === 'from' ? nodeId : edge.from) &&
-                e.to === (end === 'to' ? nodeId : edge.to),
-            )
-            if (wouldDuplicate) return t
-            return {
-              ...t,
-              edges: t.edges.map((e) => (e.id === edgeId ? { ...e, [end]: nodeId } : e)),
-              updatedAt: new Date().toISOString(),
-            }
-          }),
-        }))
+        const template = data.templates.find((t) => t.id === templateId)
+        if (!template) return
+        const edge = template.edges.find((e) => e.id === edgeId)
+        if (!edge) return
+        const other = end === 'from' ? edge.to : edge.from
+        // Kein Selbstbezug und keine Dopplung einer bereits vorhandenen Verbindung.
+        if (nodeId === other) return
+        const wouldDuplicate = template.edges.some(
+          (e) =>
+            e.id !== edgeId &&
+            e.from === (end === 'from' ? nodeId : edge.from) &&
+            e.to === (end === 'to' ? nodeId : edge.to),
+        )
+        if (wouldDuplicate) return
+        patchTemplate(templateId, { edges: template.edges.map((e) => (e.id === edgeId ? { ...e, [end]: nodeId } : e)) })
       },
 
-      addRole(role) {
-        setData((prev) => ({ ...prev, roles: [...prev.roles, { ...role, id: createId('rolle') }] }))
+      // roles/users/teams: Supabase ist die Quelle der Wahrheit (siehe Fetch+Realtime-Effekt
+      // oben), diese Aktionen schreiben nur noch dorthin - `data.roles`/`data.users`/
+      // `data.teams` aktualisieren sich danach über die Realtime-Subscription von selbst, kein
+      // setData hier nötig außer für Kaskaden in weiterhin lokalen Entitäten.
+      async addRole(role) {
+        const { error } = await supabase.from('roles').insert(mapRoleToDb(role, organizationId))
+        if (error) throw error
       },
 
-      updateRole(id, patch) {
-        setData((prev) => ({
-          ...prev,
-          roles: prev.roles.map((r) => (r.id === id ? { ...r, ...patch } : r)),
-        }))
+      async updateRole(id, patch) {
+        const { error } = await supabase.from('roles').update(mapRoleToDb(patch)).eq('id', id)
+        if (error) throw error
       },
 
-      deleteRole(id) {
-        setData((prev) => ({
-          ...prev,
-          roles: prev.roles.filter((r) => r.id !== id),
-          users: prev.users.map((u) => ({ ...u, roleIds: u.roleIds.filter((r) => r !== id) })),
-          instances: prev.instances.map((i) => ({
-            ...i,
-            involvedRoleIds: i.involvedRoleIds?.filter((r) => r !== id),
-          })),
-          // Zuweisungen in Vorlagen mit entfernen, damit keine toten Rollen-IDs bleiben.
-          templates: prev.templates.map((t) => ({
-            ...t,
-            mainRoleId: t.mainRoleId === id ? undefined : t.mainRoleId,
+      async deleteRole(id) {
+        const { error } = await supabase.from('roles').delete().eq('id', id)
+        if (error) throw error
+        // user_roles UND process_templates.main_role_id/deputy_role_id räumt Postgres per
+        // on-delete-cascade/-set-null auf (echte Fremdschlüssel, siehe Phase-2-Migration).
+        // nodes[].roleId etc. stecken dagegen in JSONB, keine DB-Kaskade möglich - je
+        // betroffener Vorlage gezielt patchen (persistiert automatisch mit, siehe patchTemplate).
+        // Instanzen sind noch lokal (Phase 3) und werden hier weiterhin direkt bereinigt.
+        data.templates.forEach((t) => {
+          const touchesNode = t.nodes.some(
+            (n) => n.roleId === id || n.notify.some((x) => x.roleId === id) || n.completionRequirements?.some((r) => r.approverRoleId === id),
+          )
+          if (!touchesNode) return
+          patchTemplate(t.id, {
             nodes: t.nodes.map((n) => ({
               ...n,
               roleId: n.roleId === id ? undefined : n.roleId,
@@ -786,119 +1286,157 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 r.approverRoleId === id ? { ...r, approverRoleId: undefined } : r,
               ),
             })),
+          })
+        })
+        setData((prev) => ({
+          ...prev,
+          instances: prev.instances.map((i) => ({
+            ...i,
+            involvedRoleIds: i.involvedRoleIds?.filter((r) => r !== id),
           })),
         }))
       },
 
       addSystem(name) {
         const clean = name.trim()
-        if (!clean) return
-        setData((prev) =>
-          prev.systems.includes(clean) ? prev : { ...prev, systems: [...prev.systems, clean].sort() },
-        )
+        if (!clean || data.systems.includes(clean)) return
+        setData((prev) => (prev.systems.includes(clean) ? prev : { ...prev, systems: [...prev.systems, clean].sort() }))
+        supabase
+          .from('systems')
+          .insert({ name: clean, organization_id: organizationId })
+          .then(({ error }) => {
+            // 23505 = unique_violation (organization_id, name) - zwei Tabs legen dasselbe
+            // System gleichzeitig an, kein echter Fehler, das Ergebnis ist ohnehin dasselbe.
+            if (error && error.code !== '23505') console.error('System anlegen fehlgeschlagen:', error.message)
+          })
       },
 
-      addUser(user) {
-        setData((prev) => ({ ...prev, users: [...prev.users, { ...user, id: createId('user') }] }))
+      async updateUser(id, patch) {
+        const { roleIds, ...rest } = patch
+        const dbPatch = mapUserToDb(rest)
+        if (Object.keys(dbPatch).length > 0) {
+          const { error } = await supabase.from('profiles').update(dbPatch).eq('id', id)
+          if (error) throw error
+        }
+        if (roleIds !== undefined) await syncUserRoles(id, roleIds)
       },
 
-      updateUser(id, patch) {
-        setData((prev) => ({ ...prev, users: prev.users.map((u) => (u.id === id ? { ...u, ...patch } : u)) }))
+      async deleteUser(id) {
+        const { error } = await supabase.from('profiles').delete().eq('id', id)
+        if (error) throw error
       },
 
-      deleteUser(id) {
-        setData((prev) => ({
-          ...prev,
-          users: prev.users.filter((u) => u.id !== id),
-          currentUserId: prev.currentUserId === id ? undefined : prev.currentUserId,
-        }))
+      async addTeam(team) {
+        const { error } = await supabase.from('teams').insert(mapTeamToDb(team, organizationId))
+        if (error) throw error
       },
 
-      setCurrentUser(id) {
-        setData((prev) => ({ ...prev, currentUserId: id }))
+      async updateTeam(id, patch) {
+        const { error } = await supabase.from('teams').update(mapTeamToDb(patch)).eq('id', id)
+        if (error) throw error
       },
 
-      addTeam(team) {
-        setData((prev) => ({ ...prev, teams: [...prev.teams, { ...team, id: createId('team') }] }))
-      },
-
-      updateTeam(id, patch) {
-        setData((prev) => ({ ...prev, teams: prev.teams.map((t) => (t.id === id ? { ...t, ...patch } : t)) }))
-      },
-
-      deleteTeam(id) {
-        setData((prev) => ({
-          ...prev,
-          teams: prev.teams.filter((t) => t.id !== id),
-          users: prev.users.map((u) => (u.teamId === id ? { ...u, teamId: undefined } : u)),
-        }))
+      async deleteTeam(id) {
+        // profiles.team_id steht in der Migration auf "on delete set null" - keine lokale
+        // Kaskade nötig, Team ist sonst in keiner lokalen Entität referenziert.
+        const { error } = await supabase.from('teams').delete().eq('id', id)
+        if (error) throw error
       },
 
       addQualificationType(type) {
-        setData((prev) => ({ ...prev, qualificationTypes: [...prev.qualificationTypes, { ...type, id: createId('qual') }] }))
+        supabase
+          .from('qualification_types')
+          .insert(mapQualificationTypeToDb(type, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Qualifikationstyp anlegen fehlgeschlagen:', error.message)
+          })
       },
 
       updateQualificationType(id, patch) {
-        setData((prev) => ({
-          ...prev,
-          qualificationTypes: prev.qualificationTypes.map((t) => (t.id === id ? { ...t, ...patch } : t)),
-        }))
+        supabase
+          .from('qualification_types')
+          .update(mapQualificationTypeToDb(patch))
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Qualifikationstyp speichern fehlgeschlagen:', error.message)
+          })
       },
 
       deleteQualificationType(id) {
-        setData((prev) => ({
-          ...prev,
-          qualificationTypes: prev.qualificationTypes.filter((t) => t.id !== id),
-          users: prev.users.map((u) => ({
-            ...u,
-            qualifications: u.qualifications?.filter((q) => q.qualificationTypeId !== id),
-          })),
-          templates: prev.templates.map((t) => ({
-            ...t,
+        supabase
+          .from('qualification_types')
+          .delete()
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Qualifikationstyp löschen fehlgeschlagen:', error.message)
+          })
+        // users/profiles UND templates sind seit Phase 1/2 in Supabase - die Kaskade dorthin
+        // muss deshalb explizit geschrieben werden, ein reines setData würde nicht persistieren.
+        data.users.forEach((u) => {
+          if (!u.qualifications?.some((q) => q.qualificationTypeId === id)) return
+          supabase
+            .from('profiles')
+            .update({ qualifications: u.qualifications.filter((q) => q.qualificationTypeId !== id) })
+            .eq('id', u.id)
+            .then(({ error }) => {
+              if (error) console.error('Qualifikation entfernen fehlgeschlagen:', error.message)
+            })
+        })
+        data.templates.forEach((t) => {
+          const touchesNode = t.nodes.some((n) => n.requiredQualificationTypeIds?.includes(id))
+          if (!touchesNode) return
+          patchTemplate(t.id, {
             nodes: t.nodes.map((n) => ({
               ...n,
               requiredQualificationTypeIds: n.requiredQualificationTypeIds?.filter((qid) => qid !== id),
             })),
-          })),
-        }))
+          })
+        })
       },
 
-      addUserQualification(userId, qualification) {
+      // qualifications liegt als jsonb direkt auf profiles (keine eigene Tabelle, siehe
+      // Migration) - Lesen aus dem aktuell bekannten `data.users` + Schreiben des ganzen
+      // Arrays zurück. Bei zwei Admins, die gleichzeitig dieselbe Person bearbeiten, kann das
+      // letzte "Schreiben gewinnt" (bekannte, für Phase 1 akzeptierte Einschränkung).
+      async addUserQualification(userId, qualification) {
         const entry: UserQualification = { ...qualification, id: createId('nachweis') }
-        setData((prev) => ({
-          ...prev,
-          users: prev.users.map((u) => (u.id === userId ? { ...u, qualifications: [...(u.qualifications ?? []), entry] } : u)),
-        }))
+        const user = data.users.find((u) => u.id === userId)
+        const { error } = await supabase
+          .from('profiles')
+          .update({ qualifications: [...(user?.qualifications ?? []), entry] })
+          .eq('id', userId)
+        if (error) throw error
       },
 
-      updateUserQualification(userId, qualificationId, patch) {
-        setData((prev) => ({
-          ...prev,
-          users: prev.users.map((u) =>
-            u.id === userId
-              ? { ...u, qualifications: (u.qualifications ?? []).map((q) => (q.id === qualificationId ? { ...q, ...patch } : q)) }
-              : u,
-          ),
-        }))
+      async updateUserQualification(userId, qualificationId, patch) {
+        const user = data.users.find((u) => u.id === userId)
+        const next = (user?.qualifications ?? []).map((q) => (q.id === qualificationId ? { ...q, ...patch } : q))
+        const { error } = await supabase.from('profiles').update({ qualifications: next }).eq('id', userId)
+        if (error) throw error
       },
 
-      deleteUserQualification(userId, qualificationId) {
-        setData((prev) => ({
-          ...prev,
-          users: prev.users.map((u) =>
-            u.id === userId ? { ...u, qualifications: (u.qualifications ?? []).filter((q) => q.id !== qualificationId) } : u,
-          ),
-        }))
+      async deleteUserQualification(userId, qualificationId) {
+        const user = data.users.find((u) => u.id === userId)
+        const next = (user?.qualifications ?? []).filter((q) => q.id !== qualificationId)
+        const { error } = await supabase.from('profiles').update({ qualifications: next }).eq('id', userId)
+        if (error) throw error
       },
 
       addContact(contact) {
-        const id = createId('kontakt')
+        const id = crypto.randomUUID()
         setData((prev) => ({ ...prev, contacts: [...prev.contacts, { ...contact, id }] }))
+        supabase
+          .from('contacts')
+          .insert(mapContactToDb({ ...contact, id }, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Kontakt anlegen fehlgeschlagen:', error.message)
+          })
         return id
       },
 
       updateContact(id, patch) {
         setData((prev) => ({ ...prev, contacts: prev.contacts.map((c) => (c.id === id ? { ...c, ...patch } : c)) }))
+        schedulePersist('contacts', id, mapContactToDb(patch))
       },
 
       deleteContact(id) {
@@ -910,69 +1448,85 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             participants: i.participants?.filter((p) => p.contactId !== id),
           })),
         }))
+        supabase
+          .from('contacts')
+          .delete()
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Kontakt löschen fehlgeschlagen:', error.message)
+          })
       },
 
       addChecklistTemplate(name) {
-        const id = createId('checkliste')
-        setData((prev) => ({
-          ...prev,
-          checklistTemplates: [
-            ...prev.checklistTemplates,
-            { id, name, items: [], version: 1, updatedAt: new Date().toISOString() },
-          ],
-        }))
+        const id = crypto.randomUUID()
+        const entry: ChecklistTemplate = { id, name, items: [], version: 1, updatedAt: new Date().toISOString() }
+        setData((prev) => ({ ...prev, checklistTemplates: [...prev.checklistTemplates, entry] }))
+        supabase
+          .from('checklist_templates')
+          .insert(mapChecklistTemplateToDb(entry, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Checkliste anlegen fehlgeschlagen:', error.message)
+          })
         return id
       },
 
       updateChecklistTemplate(id, patch) {
+        const fullPatch = { ...patch, updatedAt: new Date().toISOString() }
         setData((prev) => ({
           ...prev,
-          // Jede inhaltliche Änderung zählt als neue Version - Schritte, die verlinkt sind,
-          // sehen dadurch (per Vergleich mit `checklistTemplateVersion`), dass es Neueres gibt.
-          checklistTemplates: prev.checklistTemplates.map((c) =>
-            c.id === id
-              ? { ...c, ...patch, version: c.version + 1, updatedAt: new Date().toISOString() }
-              : c,
-          ),
+          checklistTemplates: prev.checklistTemplates.map((c) => (c.id === id ? { ...c, ...fullPatch } : c)),
         }))
+        schedulePersist('checklist_templates', id, mapChecklistTemplateToDb(fullPatch))
+      },
+
+      // `.version` steigt bewusst nur hier, nicht bei jeder Bearbeitung (das wären sonst mehrere
+      // Versionssprünge pro Tastendruck) - Schritte, die diese Checkliste verlinkt haben, sehen
+      // per Vergleich mit ihrer gemerkten `checklistTemplateVersion`, dass es eine veröffentlichte
+      // Neuerung gibt (siehe Inspector). Gleiches Prinzip wie `approveTemplate` bei Prozessen.
+      publishChecklistVersion(id) {
+        const current = data.checklistTemplates.find((c) => c.id === id)
+        if (!current) return
+        const fullPatch = { version: current.version + 1, updatedAt: new Date().toISOString() }
+        setData((prev) => ({
+          ...prev,
+          checklistTemplates: prev.checklistTemplates.map((c) => (c.id === id ? { ...c, ...fullPatch } : c)),
+        }))
+        schedulePersist('checklist_templates', id, mapChecklistTemplateToDb(fullPatch))
       },
 
       deleteChecklistTemplate(id) {
-        setData((prev) => ({
-          ...prev,
-          checklistTemplates: prev.checklistTemplates.filter((c) => c.id !== id),
-          templates: prev.templates.map((t) => ({
-            ...t,
+        setData((prev) => ({ ...prev, checklistTemplates: prev.checklistTemplates.filter((c) => c.id !== id) }))
+        supabase
+          .from('checklist_templates')
+          .delete()
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Checkliste löschen fehlgeschlagen:', error.message)
+          })
+        data.templates.forEach((t) => {
+          if (!t.nodes.some((n) => n.checklistTemplateId === id)) return
+          patchTemplate(t.id, {
             nodes: t.nodes.map((n) =>
               n.checklistTemplateId === id
                 ? { ...n, checklistTemplateId: undefined, checklistTemplateVersion: undefined }
                 : n,
             ),
-          })),
-        }))
+          })
+        })
       },
 
       applyChecklistTemplate(processTemplateId, nodeId, checklistTemplateId) {
         const lib = data.checklistTemplates.find((c) => c.id === checklistTemplateId)
         if (!lib) return
+        const template = data.templates.find((t) => t.id === processTemplateId)
+        if (!template) return
         // Frische Ids für die Kopie, damit Abhaken in verschiedenen Schritten nicht kollidiert.
         const checklist = lib.items.map((item) => ({ ...item, id: createId('chk') }))
-        setData((prev) => ({
-          ...prev,
-          templates: prev.templates.map((t) =>
-            t.id === processTemplateId
-              ? {
-                  ...t,
-                  nodes: t.nodes.map((n) =>
-                    n.id === nodeId
-                      ? { ...n, checklist, checklistTemplateId, checklistTemplateVersion: lib.version }
-                      : n,
-                  ),
-                  updatedAt: new Date().toISOString(),
-                }
-              : t,
+        patchTemplate(processTemplateId, {
+          nodes: template.nodes.map((n) =>
+            n.id === nodeId ? { ...n, checklist, checklistTemplateId, checklistTemplateVersion: lib.version } : n,
           ),
-        }))
+        })
       },
 
       createProject(templateId, meta, activate) {
@@ -988,6 +1542,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           notifications: pushNotifications(prev, [...notifications, ...(auto?.notifications ?? [])]),
           activity: [...(auto?.activity ?? []), ...prev.activity],
         }))
+        supabase
+          .from('process_instances')
+          .insert(mapProcessInstanceToDb(finalInstance, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Projekt anlegen fehlgeschlagen:', error.message)
+          })
         return finalInstance.id
       },
 
@@ -1109,10 +1669,24 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
         if (photoAttachment) {
           const uploaded = { ...photoAttachment, uploadedAt: new Date().toISOString() }
+          const withPhoto = { ...auto.instance, files: [...(auto.instance.files ?? []), uploaded] }
           setData((prev) => ({
             ...prev,
-            instances: prev.instances.map((i) => (i.id === instance.id ? { ...i, files: [...(i.files ?? []), uploaded] } : i)),
+            instances: prev.instances.map((i) => (i.id === instance.id ? withPhoto : i)),
           }))
+          supabase
+            .from('process_instances')
+            .insert(mapProcessInstanceToDb(withPhoto, organizationId))
+            .then(({ error }) => {
+              if (error) console.error('Problem melden fehlgeschlagen:', error.message)
+            })
+        } else {
+          supabase
+            .from('process_instances')
+            .insert(mapProcessInstanceToDb(auto.instance, organizationId))
+            .then(({ error }) => {
+              if (error) console.error('Problem melden fehlgeschlagen:', error.message)
+            })
         }
 
         return instance.id
@@ -1128,18 +1702,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
       async addStepUpload(instanceId, nodeId, files) {
         const uploads = await Promise.all([...files].map(fileToAttachment))
-        setData((prev) => ({
-          ...prev,
-          instances: prev.instances.map((instance) => {
-            if (instance.id !== instanceId) return instance
-            const state = instance.steps.find((s) => s.nodeId === nodeId)
-            const nextUploads = [...(state?.uploads ?? []), ...uploads]
-            const steps = state
-              ? instance.steps.map((s) => (s.nodeId === nodeId ? { ...s, uploads: nextUploads } : s))
-              : [...instance.steps, { nodeId, checked: [], uploads: nextUploads }]
-            return { ...instance, steps }
-          }),
-        }))
+        mapInstance(instanceId, (instance) => {
+          const state = instance.steps.find((s) => s.nodeId === nodeId)
+          const nextUploads = [...(state?.uploads ?? []), ...uploads]
+          const steps = state
+            ? instance.steps.map((s) => (s.nodeId === nodeId ? { ...s, uploads: nextUploads } : s))
+            : [...instance.steps, { nodeId, checked: [], uploads: nextUploads }]
+          return { ...instance, steps }
+        })
       },
 
       removeStepUpload(instanceId, nodeId, attachmentId) {
@@ -1212,16 +1782,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
 
       cancelInstance(instanceId) {
-        const target = data.instances.find((i) => i.id === instanceId)
-        setData((prev) => ({
-          ...prev,
-          instances: prev.instances.map((i) =>
-            i.id === instanceId ? { ...i, status: 'abgebrochen', finishedAt: new Date().toISOString() } : i,
-          ),
-          activity: target
-            ? appendActivity(prev, { ...target, status: 'abgebrochen' }, { kind: 'status_geaendert', text: 'Prozess abgebrochen' })
-            : prev.activity,
-        }))
+        mapInstance(
+          instanceId,
+          (i) => ({ ...i, status: 'abgebrochen', finishedAt: new Date().toISOString() }),
+          () => ({ kind: 'status_geaendert', text: 'Prozess abgebrochen' }),
+        )
       },
 
       deleteInstance(instanceId) {
@@ -1230,6 +1795,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           instances: prev.instances.filter((i) => i.id !== instanceId),
           notifications: prev.notifications.filter((n) => n.instanceId !== instanceId),
         }))
+        supabase
+          .from('process_instances')
+          .delete()
+          .eq('id', instanceId)
+          .then(({ error }) => {
+            if (error) console.error('Projekt löschen fehlgeschlagen:', error.message)
+          })
       },
 
       markNotificationRead(id) {
@@ -1243,14 +1815,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         setData((prev) => ({ ...prev, notifications: prev.notifications.map((n) => ({ ...n, read: true })) }))
       },
 
-      createProjectContainer(title, customerContactId) {
-        const id = createId('projekt')
+      createProjectContainer(title, customerContactId, folderNote) {
+        const id = crypto.randomUUID()
         const now = new Date().toISOString()
         const project: Project = {
           id,
           title,
           status: 'aktiv',
           customerContactId,
+          folderNote,
           phases: [],
           files: [],
           documents: [],
@@ -1263,74 +1836,105 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           projects: [project, ...prev.projects],
           activity: [buildActivityEntry(id, 'projekt_angelegt', `Projekt „${title}" angelegt`, { userId: prev.currentUserId }), ...prev.activity],
         }))
+        supabase
+          .from('projects')
+          .insert(mapProjectToDb(project, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Projekt anlegen fehlgeschlagen:', error.message)
+          })
         return id
       },
 
       updateProjectContainer(id, patch) {
-        setData((prev) => ({
-          ...prev,
-          projects: prev.projects.map((p) => (p.id === id ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p)),
-        }))
+        patchProject(id, patch)
       },
 
       deleteProjectContainer(id) {
+        // Instanzen-Kaskade (projectId/phaseId lösen) läuft über mapInstance, damit sie
+        // mitpersistiert - ein reines setData würde hier (wie bei assignInstanceToPhase/
+        // deletePhase unten) nur lokal sichtbar bleiben.
+        data.instances.forEach((i) => {
+          if (i.projectId === id) mapInstance(i.id, (instance) => ({ ...instance, projectId: undefined, phaseId: undefined }))
+        })
         setData((prev) => ({
           ...prev,
           projects: prev.projects.filter((p) => p.id !== id),
-          instances: prev.instances.map((i) => (i.projectId === id ? { ...i, projectId: undefined, phaseId: undefined } : i)),
           activity: prev.activity.filter((a) => a.projectId !== id),
         }))
+        supabase
+          .from('projects')
+          .delete()
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Projekt löschen fehlgeschlagen:', error.message)
+          })
       },
 
       addPhase(projectId, name) {
-        setData((prev) => ({
-          ...prev,
-          projects: prev.projects.map((p) =>
-            p.id === projectId
-              ? { ...p, phases: [...p.phases, { id: createId('phase'), name, order: p.phases.length }], updatedAt: new Date().toISOString() }
-              : p,
-          ),
-        }))
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return
+        patchProject(projectId, { phases: [...project.phases, { id: createId('phase'), name, order: project.phases.length }] })
       },
 
       updatePhase(projectId, phaseId, patch) {
-        setData((prev) => ({
-          ...prev,
-          projects: prev.projects.map((p) =>
-            p.id === projectId
-              ? { ...p, phases: p.phases.map((ph) => (ph.id === phaseId ? { ...ph, ...patch } : ph)), updatedAt: new Date().toISOString() }
-              : p,
-          ),
-        }))
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return
+        patchProject(projectId, { phases: project.phases.map((ph) => (ph.id === phaseId ? { ...ph, ...patch } : ph)) })
       },
 
       deletePhase(projectId, phaseId) {
-        setData((prev) => ({
-          ...prev,
-          projects: prev.projects.map((p) =>
-            p.id === projectId ? { ...p, phases: p.phases.filter((ph) => ph.id !== phaseId) } : p,
-          ),
-          instances: prev.instances.map((i) => (i.phaseId === phaseId ? { ...i, phaseId: undefined } : i)),
-        }))
+        const project = data.projects.find((p) => p.id === projectId)
+        if (project) patchProject(projectId, { phases: project.phases.filter((ph) => ph.id !== phaseId) })
+        data.instances.forEach((i) => {
+          if (i.phaseId === phaseId) mapInstance(i.id, (instance) => ({ ...instance, phaseId: undefined }))
+        })
       },
 
       assignInstanceToPhase(instanceId, projectId, phaseId) {
         const project = data.projects.find((p) => p.id === projectId)
         const phaseName = project?.phases.find((p) => p.id === phaseId)?.name
-        setData((prev) => ({
-          ...prev,
-          instances: prev.instances.map((i) => (i.id === instanceId ? { ...i, projectId, phaseId } : i)),
-          activity:
-            projectId && phaseName
-              ? [
-                  buildActivityEntry(projectId, 'phase_gewechselt', `Phase gewechselt zu „${phaseName}"`, {
-                    userId: prev.currentUserId,
-                    instanceId,
-                  }),
-                  ...prev.activity,
-                ]
-              : prev.activity,
-        }))
+        mapInstance(
+          instanceId,
+          (instance) => ({ ...instance, projectId, phaseId }),
+          () => (projectId && phaseName ? { kind: 'phase_gewechselt', text: `Phase gewechselt zu „${phaseName}"` } : undefined),
+        )
+      },
+
+      addAdHocTask(task) {
+        const id = crypto.randomUUID()
+        const now = new Date().toISOString()
+        const entry: AdHocTask = { ...task, id, status: 'offen', createdByUserId: data.currentUserId, createdAt: now, updatedAt: now }
+        setData((prev) => ({ ...prev, adHocTasks: [entry, ...prev.adHocTasks] }))
+        supabase
+          .from('ad_hoc_tasks')
+          .insert(mapAdHocTaskToDb(entry, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Aufgabe anlegen fehlgeschlagen:', error.message)
+          })
+        return id
+      },
+
+      updateAdHocTask(id, patch) {
+        patchAdHocTask(id, patch)
+      },
+
+      completeAdHocTask(id) {
+        patchAdHocTask(id, { status: 'erledigt', completedAt: new Date().toISOString() })
+      },
+
+      reopenAdHocTask(id) {
+        patchAdHocTask(id, { status: 'offen', completedAt: undefined })
+      },
+
+      deleteAdHocTask(id) {
+        setData((prev) => ({ ...prev, adHocTasks: prev.adHocTasks.filter((t) => t.id !== id) }))
+        supabase
+          .from('ad_hoc_tasks')
+          .delete()
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Aufgabe löschen fehlgeschlagen:', error.message)
+          })
       },
 
       addComment(projectId, text, visibility, instanceId) {
@@ -1348,7 +1952,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           notifications: pushNotifications(
             prev,
             mentioned.map((u) => ({
-              id: createId('notif'),
+              id: crypto.randomUUID(),
               instanceId: instanceId!,
               userId: u.id,
               trigger: 'erwaehnung' as const,
@@ -1394,9 +1998,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             return { ...att, uploadedAt: new Date().toISOString() }
           }),
         )
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return
+        patchProject(projectId, { files: [...(project.files ?? []), ...added] })
         setData((prev) => ({
           ...prev,
-          projects: prev.projects.map((p) => (p.id === projectId ? { ...p, files: [...(p.files ?? []), ...added] } : p)),
           activity: [
             buildActivityEntry(projectId, 'datei_hinzugefuegt', `${added.length} Datei(en) hinzugefügt: ${added.map((f) => f.name).join(', ')}`, {
               userId: prev.currentUserId,
@@ -1407,12 +2013,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
 
       removeProjectContainerFile(projectId, fileId) {
-        const fileName = data.projects.find((p) => p.id === projectId)?.files?.find((f) => f.id === fileId)?.name
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return
+        const fileName = project.files?.find((f) => f.id === fileId)?.name
+        patchProject(projectId, { files: (project.files ?? []).filter((f) => f.id !== fileId) })
         setData((prev) => ({
           ...prev,
-          projects: prev.projects.map((p) =>
-            p.id === projectId ? { ...p, files: (p.files ?? []).filter((f) => f.id !== fileId) } : p,
-          ),
           activity: [
             buildActivityEntry(projectId, 'datei_entfernt', `Datei entfernt: ${fileName ?? fileId}`, { userId: prev.currentUserId }),
             ...prev.activity,
@@ -1421,12 +2027,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
 
       addProjectDocument(projectId, name, file, visibility) {
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return ''
         const docId = createId('doc')
         const version = { id: createId('ver'), label: 'v1', file, createdAt: new Date().toISOString(), createdByUserId: data.currentUserId }
         const doc: ProjectDocument = { id: docId, name, kind: file.kind, visibility, versions: [version] }
+        patchProject(projectId, { documents: [...(project.documents ?? []), doc] })
         setData((prev) => ({
           ...prev,
-          projects: prev.projects.map((p) => (p.id === projectId ? { ...p, documents: [...(p.documents ?? []), doc] } : p)),
           activity: [
             buildActivityEntry(projectId, 'dokument_version', `Dokument „${name}" angelegt (v1)`, { visibility, userId: prev.currentUserId }),
             ...prev.activity,
@@ -1436,17 +2044,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
 
       addDocumentVersion(projectId, documentId, label, file, note) {
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return
         const version = { id: createId('ver'), label, file, createdAt: new Date().toISOString(), createdByUserId: data.currentUserId, note }
+        patchProject(projectId, {
+          documents: (project.documents ?? []).map((d) => (d.id === documentId ? { ...d, versions: [...d.versions, version] } : d)),
+        })
         setData((prev) => ({
           ...prev,
-          projects: prev.projects.map((p) =>
-            p.id === projectId
-              ? {
-                  ...p,
-                  documents: (p.documents ?? []).map((d) => (d.id === documentId ? { ...d, versions: [...d.versions, version] } : d)),
-                }
-              : p,
-          ),
           activity: [
             buildActivityEntry(projectId, 'dokument_version', `Neue Version „${label}" hinzugefügt${note ? `: ${note}` : ''}`, {
               userId: prev.currentUserId,
@@ -1463,7 +2068,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         if (!versionA || !versionB) return
         const result = compareDocumentVersions(versionA, versionB)
         const comparison: DocumentComparison = {
-          id: createId('vergleich'),
+          // Echte UUID statt createId('vergleich') seit Paket 6d: document_comparisons.id ist
+          // eine Postgres-uuid-Spalte.
+          id: crypto.randomUUID(),
           documentId,
           versionAId,
           versionBId,
@@ -1480,6 +2087,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             ...prev.activity,
           ],
         }))
+        supabase
+          .from('document_comparisons')
+          .insert(mapDocumentComparisonToDb(comparison, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Dokumentenvergleich speichern fehlgeschlagen:', error.message)
+          })
       },
 
       sendProjectEmail(projectId, contactId, subject, body) {
@@ -1497,6 +2110,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
 
       grantExternalAccess(projectId, contactId, externalRole, permissions) {
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return ''
         const id = createId('grant')
         const grant: ExternalGrant = {
           id,
@@ -1508,9 +2123,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           createdAt: new Date().toISOString(),
         }
         const contactName = data.contacts.find((c) => c.id === contactId)?.name
+        patchProject(projectId, { externalGrants: [...(project.externalGrants ?? []), grant] })
         setData((prev) => ({
           ...prev,
-          projects: prev.projects.map((p) => (p.id === projectId ? { ...p, externalGrants: [...(p.externalGrants ?? []), grant] } : p)),
           activity: [
             buildActivityEntry(projectId, 'extern_freigegeben', `Extern freigegeben: ${contactName ?? 'Kontakt'}`, {
               userId: prev.currentUserId,
@@ -1523,63 +2138,92 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
 
       updateExternalGrant(projectId, grantId, patch) {
-        setData((prev) => ({
-          ...prev,
-          projects: prev.projects.map((p) =>
-            p.id === projectId
-              ? { ...p, externalGrants: (p.externalGrants ?? []).map((g) => (g.id === grantId ? { ...g, ...patch } : g)) }
-              : p,
-          ),
-        }))
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return
+        patchProject(projectId, {
+          externalGrants: (project.externalGrants ?? []).map((g) => (g.id === grantId ? { ...g, ...patch } : g)),
+        })
       },
 
       revokeExternalGrant(projectId, grantId) {
-        setData((prev) => ({
-          ...prev,
-          projects: prev.projects.map((p) =>
-            p.id === projectId ? { ...p, externalGrants: (p.externalGrants ?? []).filter((g) => g.id !== grantId) } : p,
-          ),
-        }))
+        const project = data.projects.find((p) => p.id === projectId)
+        if (!project) return
+        patchProject(projectId, { externalGrants: (project.externalGrants ?? []).filter((g) => g.id !== grantId) })
       },
 
       addEscalationRule(rule) {
-        setData((prev) => ({ ...prev, escalationRules: [...prev.escalationRules, { ...rule, id: createId('esk') }] }))
+        supabase
+          .from('escalation_rules')
+          .insert(mapEscalationRuleToDb(rule, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Eskalationsregel anlegen fehlgeschlagen:', error.message)
+          })
       },
 
       updateEscalationRule(id, patch) {
-        setData((prev) => ({
-          ...prev,
-          escalationRules: prev.escalationRules.map((r) => (r.id === id ? { ...r, ...patch } : r)),
-        }))
+        supabase
+          .from('escalation_rules')
+          .update(mapEscalationRuleToDb(patch))
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Eskalationsregel speichern fehlgeschlagen:', error.message)
+          })
       },
 
       deleteEscalationRule(id) {
-        setData((prev) => ({ ...prev, escalationRules: prev.escalationRules.filter((r) => r.id !== id) }))
+        supabase
+          .from('escalation_rules')
+          .delete()
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Eskalationsregel löschen fehlgeschlagen:', error.message)
+          })
       },
 
       addAutomationRule(rule) {
-        setData((prev) => ({
-          ...prev,
-          automationRules: [...prev.automationRules, { ...rule, id: createId('auto'), createdAt: new Date().toISOString() }],
-        }))
+        supabase
+          .from('automation_rules')
+          .insert(mapAutomationRuleToDb({ ...rule, createdAt: new Date().toISOString() }, organizationId))
+          .then(({ error }) => {
+            if (error) console.error('Automatisierungsregel anlegen fehlgeschlagen:', error.message)
+          })
       },
 
       updateAutomationRule(id, patch) {
-        setData((prev) => ({
-          ...prev,
-          automationRules: prev.automationRules.map((r) => (r.id === id ? { ...r, ...patch } : r)),
-        }))
+        supabase
+          .from('automation_rules')
+          .update(mapAutomationRuleToDb(patch))
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Automatisierungsregel speichern fehlgeschlagen:', error.message)
+          })
       },
 
       deleteAutomationRule(id) {
-        setData((prev) => ({ ...prev, automationRules: prev.automationRules.filter((r) => r.id !== id) }))
+        supabase
+          .from('automation_rules')
+          .delete()
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Automatisierungsregel löschen fehlgeschlagen:', error.message)
+          })
       },
 
-      resetDemo() {
-        setData(bootstrapData())
-      },
+      organization,
     }
-  }, [data, patchTemplate])
+  }, [data, patchTemplate, patchProject, patchAdHocTask, schedulePersist, organizationId, organization])
+
+  if (
+    !orgDataLoaded ||
+    !contentDataLoaded ||
+    !instancesLoaded ||
+    !projectsLoaded ||
+    !adHocTasksLoaded ||
+    !rulesLoaded ||
+    !activityLoaded
+  ) {
+    return <div className="flex h-full items-center justify-center text-sm text-ink-faint">Wird geladen …</div>
+  }
 
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>
 }

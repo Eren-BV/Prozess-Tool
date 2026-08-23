@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import clsx from 'clsx'
-import type { ProcessInstance } from '../types/process'
+import type { AdHocTask, ProcessInstance } from '../types/process'
 import type { StepView } from '../lib/engine/runtime'
 import { computeInstanceView, openRequiredItems } from '../lib/engine/runtime'
 import { computeScheduledReminders } from '../lib/scheduling'
@@ -13,7 +13,8 @@ import { effectivePriority, PRIORITY_COLOR, PRIORITY_LABEL, PRIORITY_ORDER } fro
 import { resolveEffectiveRole } from '../lib/deputy'
 import { missingQualifications } from '../lib/qualifications'
 import type { Priority } from '../types/process'
-import { Badge, Button, EmptyState, RoleBadge, Select } from './ui'
+import { Modal } from './Modal'
+import { Badge, Button, EmptyState, Field, Input, RoleBadge, Select, Textarea } from './ui'
 
 interface Task {
   instance: ProcessInstance
@@ -63,6 +64,8 @@ export function TaskList({ onOpenInstance }: { onOpenInstance: (id: string) => v
   const [roleFilter, setRoleFilter] = useState('')
   const [priorityFilter, setPriorityFilter] = useState<Priority | ''>('')
   const [groupBy, setGroupBy] = useState<GroupBy>('keine')
+  const [adHocDialog, setAdHocDialog] = useState<'closed' | 'new' | AdHocTask>('closed')
+  const [showCompletedAdHoc, setShowCompletedAdHoc] = useState(false)
 
   const allTasks = useMemo(() => {
     const list: Task[] = []
@@ -106,6 +109,31 @@ export function TaskList({ onOpenInstance }: { onOpenInstance: (id: string) => v
       return aDue - bDue
     })
   }, [allTasks, scope, currentUser, roleFilter, priorityFilter, store.data.users])
+
+  const adHocTasks = useMemo(() => {
+    let list = store.data.adHocTasks.filter((t) => t.status === 'offen')
+    if (scope === 'meine' && currentUser) {
+      list = list.filter((t) => t.assignedUserId === currentUser.id)
+    }
+    return list.sort((a, b) => {
+      const aOverdue = Boolean(a.dueAt && new Date(a.dueAt) < new Date())
+      const bOverdue = Boolean(b.dueAt && new Date(b.dueAt) < new Date())
+      if (aOverdue !== bOverdue) return aOverdue ? -1 : 1
+      const aDue = a.dueAt ? new Date(a.dueAt).getTime() : Infinity
+      const bDue = b.dueAt ? new Date(b.dueAt).getTime() : Infinity
+      return aDue - bDue
+    })
+  }, [store.data.adHocTasks, scope, currentUser])
+
+  const completedAdHocTasks = useMemo(() => {
+    let list = store.data.adHocTasks.filter((t) => t.status === 'erledigt')
+    if (scope === 'meine' && currentUser) {
+      list = list.filter((t) => t.assignedUserId === currentUser.id)
+    }
+    return list
+      .sort((a, b) => new Date(b.completedAt ?? b.updatedAt).getTime() - new Date(a.completedAt ?? a.updatedAt).getTime())
+      .slice(0, 10)
+  }, [store.data.adHocTasks, scope, currentUser])
 
   const overdueCount = tasks.filter((t) => t.step.overdue).length
 
@@ -205,6 +233,55 @@ export function TaskList({ onOpenInstance }: { onOpenInstance: (id: string) => v
         </div>
       </div>
 
+      <section className="mb-8">
+        <div className="mb-2.5 flex items-center justify-between gap-3">
+          <h2 className="text-xs font-semibold tracking-wide text-ink-faint uppercase">
+            Eigene Aufgaben {adHocTasks.length > 0 && <span className="tabular-nums">({adHocTasks.length})</span>}
+          </h2>
+          <div className="flex items-center gap-3">
+            {completedAdHocTasks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowCompletedAdHoc((v) => !v)}
+                className="text-xs text-ink-faint transition hover:text-ink"
+              >
+                {showCompletedAdHoc ? 'Erledigte ausblenden' : `Erledigte anzeigen (${completedAdHocTasks.length})`}
+              </button>
+            )}
+            <button type="button" onClick={() => setAdHocDialog('new')} className="text-xs text-brand hover:underline">
+              + Aufgabe
+            </button>
+          </div>
+        </div>
+        {adHocTasks.length === 0 ? (
+          <p className="text-xs text-ink-faint">
+            {scope === 'meine' ? 'Keine direkt zugewiesenen Aufgaben.' : 'Keine offenen eigenständigen Aufgaben.'}
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {adHocTasks.map((task) => (
+              <AdHocTaskRow key={task.id} task={task} onEdit={() => setAdHocDialog(task)} />
+            ))}
+          </div>
+        )}
+        {showCompletedAdHoc && completedAdHocTasks.length > 0 && (
+          <ul className="mt-3 space-y-1 border-t border-line-soft pt-3">
+            {completedAdHocTasks.map((task) => (
+              <li key={task.id} className="flex items-center justify-between gap-2 rounded-lg bg-surface-2 px-3 py-1.5 text-xs">
+                <span className="min-w-0 flex-1 truncate text-ink-faint line-through">{task.title}</span>
+                <button
+                  type="button"
+                  onClick={() => store.reopenAdHocTask(task.id)}
+                  className="shrink-0 text-ink-faint transition hover:text-brand"
+                >
+                  Wieder öffnen
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
       {tasks.length === 0 ? (
         <EmptyState
           title="Keine offenen Aufgaben"
@@ -271,6 +348,10 @@ export function TaskList({ onOpenInstance }: { onOpenInstance: (id: string) => v
             })}
           </div>
         </section>
+      )}
+
+      {adHocDialog !== 'closed' && (
+        <AdHocTaskDialog task={adHocDialog === 'new' ? undefined : adHocDialog} onClose={() => setAdHocDialog('closed')} />
       )}
     </div>
   )
@@ -411,5 +492,154 @@ function TaskRow({ instance, step, onOpen }: { instance: ProcessInstance; step: 
         </div>
       </div>
     </article>
+  )
+}
+
+/**
+ * Eigenständige Aufgabe (Konzept "Aufgabe direkt zuweisen") - unabhängig von einem laufenden
+ * Prozess, deshalb bewusst eine eigene, einfache Zeile statt in `TaskRow` eingebaut: keine
+ * Checkliste, keine Zweige, keine Qualifikationsprüfung, kein Vertretungs-Mechanismus - das
+ * wäre viel Sonderfall-Logik in einer Komponente, die für Prozessschritte fein abgestimmt ist.
+ */
+function AdHocTaskRow({ task, onEdit }: { task: AdHocTask; onEdit: () => void }) {
+  const store = useAppStore()
+  const assignedUser = store.data.users.find((u) => u.id === task.assignedUserId)
+  const overdue = Boolean(task.dueAt && new Date(task.dueAt) < new Date())
+
+  return (
+    <article
+      className={clsx(
+        'rounded-xl border bg-surface p-4 transition',
+        overdue ? 'border-red-500/40' : 'border-line hover:border-line-soft',
+      )}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <button type="button" onClick={onEdit} className="block max-w-full text-left">
+            <h3 className="truncate text-sm font-semibold transition hover:text-brand">{task.title}</h3>
+          </button>
+          {task.description && (
+            <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-ink-soft">{task.description}</p>
+          )}
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-ink-faint">
+            {(task.priority === 'kritisch' || task.priority === 'hoch') && (
+              <Badge className={PRIORITY_COLOR[task.priority]}>{PRIORITY_LABEL[task.priority]}</Badge>
+            )}
+            {task.dueAt && (
+              <span className={overdue ? 'font-medium text-red-600 dark:text-red-400' : undefined}>
+                Fällig {formatRelative(task.dueAt)}
+              </span>
+            )}
+            <span>{assignedUser ? `Zugewiesen: ${assignedUser.name}` : 'Nicht zugewiesen'}</span>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 flex-col items-end gap-1.5">
+          <Button variant="primary" className="px-2.5 py-1 text-xs" onClick={() => store.completeAdHocTask(task.id)}>
+            Erledigt
+          </Button>
+          <div className="flex gap-2">
+            <button type="button" onClick={onEdit} className="text-[11px] text-ink-faint transition hover:text-ink">
+              Bearbeiten
+            </button>
+            <button
+              type="button"
+              onClick={() => store.deleteAdHocTask(task.id)}
+              className="text-[11px] text-ink-faint transition hover:text-red-600 dark:hover:text-red-400"
+            >
+              Löschen
+            </button>
+          </div>
+        </div>
+      </div>
+    </article>
+  )
+}
+
+function AdHocTaskDialog({ task, onClose }: { task?: AdHocTask; onClose: () => void }) {
+  const store = useAppStore()
+  const [title, setTitle] = useState(task?.title ?? '')
+  const [description, setDescription] = useState(task?.description ?? '')
+  const [assignedUserId, setAssignedUserId] = useState(task?.assignedUserId ?? '')
+  const [dueAt, setDueAt] = useState(task?.dueAt ? task.dueAt.slice(0, 10) : '')
+  const [priority, setPriority] = useState<Priority>(task?.priority ?? 'normal')
+
+  const save = () => {
+    const clean = title.trim()
+    if (!clean) return
+    const patch = {
+      title: clean,
+      description: description.trim() || undefined,
+      assignedUserId: assignedUserId || undefined,
+      dueAt: dueAt ? new Date(dueAt).toISOString() : undefined,
+      priority: priority === 'normal' ? undefined : priority,
+    }
+    if (task) store.updateAdHocTask(task.id, patch)
+    else store.addAdHocTask(patch)
+    onClose()
+  }
+
+  return (
+    <Modal title={task ? 'Aufgabe bearbeiten' : 'Neue Aufgabe'} onClose={onClose}>
+      <div className="space-y-4">
+        <Field label="Titel">
+          <Input
+            autoFocus
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="z.B. Material für Baustelle Müller nachbestellen"
+          />
+        </Field>
+
+        <Field label="Beschreibung (optional)">
+          <Textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
+        </Field>
+
+        <Field label="Zugewiesen an">
+          <Select value={assignedUserId} onChange={(e) => setAssignedUserId(e.target.value)}>
+            <option value="">Nicht zugewiesen</option>
+            {store.data.users.map((u) => (
+              <option key={u.id} value={u.id}>{u.name}</option>
+            ))}
+          </Select>
+        </Field>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Fällig am (optional)">
+            <Input type="date" value={dueAt} onChange={(e) => setDueAt(e.target.value)} />
+          </Field>
+          <Field label="Priorität">
+            <Select value={priority} onChange={(e) => setPriority(e.target.value as Priority)}>
+              {PRIORITY_ORDER.map((p) => (
+                <option key={p} value={p}>{PRIORITY_LABEL[p]}</option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          {task ? (
+            <button
+              type="button"
+              onClick={() => {
+                store.deleteAdHocTask(task.id)
+                onClose()
+              }}
+              className="text-xs text-ink-faint transition hover:text-red-600 dark:hover:text-red-400"
+            >
+              Aufgabe löschen
+            </button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            <Button onClick={onClose}>Abbrechen</Button>
+            <Button variant="primary" onClick={save} disabled={!title.trim()}>
+              {task ? 'Speichern' : 'Anlegen'}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </Modal>
   )
 }

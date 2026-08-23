@@ -3,6 +3,8 @@ import clsx from 'clsx'
 import type { Permissions } from './types/process'
 import { AppStoreProvider, useAppStore } from './hooks/useAppStore'
 import { usePermissions } from './hooks/usePermissions'
+import { useAuth } from './hooks/useAuth'
+import { AuthGate } from './components/AuthGate'
 import { computeInstanceView } from './lib/engine/runtime'
 import { isAutomaticKind } from './lib/nodeKinds'
 import { HomeOverview } from './components/HomeOverview'
@@ -18,9 +20,8 @@ import { ContactManager } from './components/ContactManager'
 import { PeoplePage } from './components/PeoplePage'
 import { AnalyticsPage } from './components/AnalyticsPage'
 import { AssistantPage } from './components/AssistantPage'
-import { NotificationCenter, ResetButton, ThemeToggle } from './components/NotificationCenter'
+import { NotificationCenter, ThemeToggle } from './components/NotificationCenter'
 import { CreateProjectDialog } from './components/CreateProjectDialog'
-import { Select } from './components/ui'
 
 /**
  * Ansichtszustand statt Router: die Demo läuft als eingebettete Anwendung auf der
@@ -86,9 +87,11 @@ const NAV: { key: NavKey; label: string; icon: string; can: (p: Permissions) => 
 
 export default function App() {
   return (
-    <AppStoreProvider>
-      <Shell />
-    </AppStoreProvider>
+    <AuthGate>
+      <AppStoreProvider>
+        <Shell />
+      </AppStoreProvider>
+    </AuthGate>
   )
 }
 
@@ -192,10 +195,7 @@ function Shell() {
 
         <div className="space-y-2 border-t border-line p-3">
           <ThemeToggle />
-          <p className="text-[10px] leading-relaxed text-ink-faint">
-            Demo-Daten liegen lokal im Browser. Zurücksetzen stellt den Auslieferungszustand her.
-          </p>
-          <ResetButton />
+          <p className="text-[10px] leading-relaxed text-ink-faint">Alle Daten sind live über Ihr Konto synchronisiert.</p>
         </div>
       </nav>
 
@@ -209,7 +209,7 @@ function Shell() {
             onOpenChecklisten={() => setView({ kind: 'checklisten' })}
             onOpenRollen={() => setView({ kind: 'rollen' })}
           />
-          <CurrentUserSwitcher />
+          <AccountBar />
           {counts.overdue > 0 && (
             <button
               type="button"
@@ -303,22 +303,24 @@ function Shell() {
   )
 }
 
-/** Ersetzt eine echte Anmeldung: bestimmt, was unter "Meine Aufgaben" auftaucht. */
-function CurrentUserSwitcher() {
+/** Wer angemeldet ist (echte Anmeldung seit Paket 6a) + Organisation + Abmelden. */
+function AccountBar() {
   const store = useAppStore()
+  const auth = useAuth()
+  const currentUser = store.data.users.find((u) => u.id === store.data.currentUserId)
+
   return (
-    <Select
-      value={store.data.currentUserId ?? ''}
-      onChange={(e) => store.setCurrentUser(e.target.value || undefined)}
-      className="w-44 py-1.5 text-xs"
-      title="Als wer arbeiten Sie gerade? Bestimmt, was unter Meine Aufgaben auftaucht."
-    >
-      <option value="">Nicht angemeldet</option>
-      {store.data.users.map((u) => (
-        <option key={u.id} value={u.id}>
-          {u.name}
-        </option>
-      ))}
-    </Select>
+    <div className="flex items-center gap-2 text-xs text-ink-faint">
+      <span className="hidden text-ink-soft sm:inline">
+        {currentUser?.name ?? '…'} <span className="text-ink-faint">· {store.organization.name}</span>
+      </span>
+      <button
+        type="button"
+        onClick={() => auth.signOut()}
+        className="rounded-lg px-2 py-1 transition hover:bg-surface-3 hover:text-ink"
+      >
+        Abmelden
+      </button>
+    </div>
   )
 }

@@ -17,7 +17,7 @@ import type { InstanceStatus } from '../types/process'
 import { ExternalPreview } from './ExternalPreview'
 import { ReportProblemDialog } from './ReportProblemDialog'
 import { MicButton } from './MicButton'
-import { Badge, Button, Card, EmptyState, Field, Input, Select, Textarea } from './ui'
+import { Badge, Button, Card, EmptyState, Field, Input, RoleBadge, Select, Textarea } from './ui'
 
 const INSTANCE_STATUS_LABEL: Record<InstanceStatus, string> = {
   geplant: 'Geplant',
@@ -254,11 +254,41 @@ function PhasesTab({
 }) {
   const store = useAppStore()
   const [newPhase, setNewPhase] = useState('')
+  const [linkInstanceId, setLinkInstanceId] = useState('')
   const phases = [...project.phases].sort((a, b) => a.order - b.order)
   const unassigned = instances.filter((i) => !i.phaseId)
+  const linkable = store.data.instances.filter((i) => !i.projectId)
 
   return (
     <div className="space-y-4">
+      {canEdit && linkable.length > 0 && (
+        <Card>
+          <h3 className="mb-2 text-sm font-semibold text-ink-soft">Bestehenden Prozess verknüpfen</h3>
+          <p className="mb-2 text-xs text-ink-faint">
+            Ein laufender oder geplanter Prozess ohne Bauvorhaben - z.B. weil er vor dessen Anlage gestartet wurde.
+          </p>
+          <div className="flex gap-2">
+            <Select value={linkInstanceId} onChange={(e) => setLinkInstanceId(e.target.value)} className="min-w-0 flex-1">
+              <option value="">Prozess wählen …</option>
+              {linkable.map((i) => (
+                <option key={i.id} value={i.id}>{i.title}</option>
+              ))}
+            </Select>
+            <Button
+              variant="primary"
+              className="shrink-0"
+              disabled={!linkInstanceId}
+              onClick={() => {
+                store.assignInstanceToPhase(linkInstanceId, project.id, undefined)
+                setLinkInstanceId('')
+              }}
+            >
+              Verknüpfen
+            </Button>
+          </div>
+        </Card>
+      )}
+
       {phases.length === 0 && (
         <EmptyState title="Noch keine Phasen" detail='Legen Sie unten die erste Projektphase an, z.B. „Planung" oder „Rohbau".' />
       )}
@@ -545,6 +575,18 @@ function DocumentsTab({
 
   return (
     <div className="space-y-4">
+      <Card>
+        <fieldset disabled={!canEdit} className="disabled:opacity-70">
+          <Field label="Ablage-Pfad" hint="Verweis/Erinnerung, keine echte Ordner-Überwachung.">
+            <Input
+              value={project.folderNote ?? ''}
+              onChange={(e) => store.updateProjectContainer(project.id, { folderNote: e.target.value || undefined })}
+              placeholder="z.B. Server\\Projekte\\2026\\Müller_Neubau"
+            />
+          </Field>
+        </fieldset>
+      </Card>
+
       {canUpload && (
         <Card>
           <input
@@ -707,8 +749,39 @@ function ExternalTab({
   const grants = project.externalGrants ?? []
   const previewGrant = grants.find((g) => g.id === previewGrantId)
 
+  const roleIds = new Set(
+    instances.flatMap((i) => [...(i.involvedRoleIds ?? []), ...i.snapshot.nodes.map((n) => n.roleId).filter((id): id is string => Boolean(id))]),
+  )
+  const involvedRoles = store.data.roles.filter((r) => roleIds.has(r.id))
+  const contributorIds = new Set(
+    instances.flatMap((i) => i.steps.map((s) => s.completedByUserId).filter((id): id is string => Boolean(id))),
+  )
+  const contributors = store.data.users.filter((u) => contributorIds.has(u.id))
+
   return (
     <div className="space-y-4">
+      {(involvedRoles.length > 0 || contributors.length > 0) && (
+        <Card>
+          <h3 className="mb-2 text-sm font-semibold text-ink-soft">Intern beteiligt</h3>
+          <p className="mb-3 text-[11px] text-ink-faint">
+            Aus den verknüpften Prozessen abgeleitet - Rollen, die dort mitwirken, und Personen, die bereits einen
+            Schritt abgeschlossen haben.
+          </p>
+          {involvedRoles.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {involvedRoles.map((r) => <RoleBadge key={r.id} role={r} />)}
+            </div>
+          )}
+          {contributors.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {contributors.map((u) => (
+                <Badge key={u.id} className="bg-surface-3 text-ink-soft">{u.name}</Badge>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+
       {canEdit && (
         <Card>
           {!showForm ? (

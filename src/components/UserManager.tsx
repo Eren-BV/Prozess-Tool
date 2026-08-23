@@ -25,29 +25,30 @@ const QUALIFICATION_STATUS_STYLE = {
 export function UserManager() {
   const store = useAppStore()
   const { can } = usePermissions()
-  const [name, setName] = useState('')
+  const [copied, setCopied] = useState(false)
 
-  const add = () => {
-    const clean = name.trim()
-    if (!clean) return
-    store.addUser({ name: clean, roleIds: [] })
-    setName('')
+  const copyJoinCode = () => {
+    navigator.clipboard.writeText(store.organization.joinCode).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
   }
 
   return (
     <div>
       {can.benutzerverwaltung && (
         <Card className="mb-6">
-          <SectionTitle>Neuer Benutzer</SectionTitle>
-          <div className="flex gap-2">
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && add()}
-              placeholder="Name der Person"
-            />
-            <Button variant="primary" onClick={add} disabled={!name.trim()} className="shrink-0">
-              Hinzufügen
+          <SectionTitle>Kollegen einladen</SectionTitle>
+          <p className="mb-2.5 text-sm text-ink-soft">
+            Neue Kolleg:innen registrieren sich selbst unter „Beitreten" mit diesem Code - er
+            hängt sie automatisch an <strong className="text-ink">{store.organization.name}</strong> an.
+          </p>
+          <div className="flex items-center gap-2">
+            <code className="rounded-lg bg-surface-2 px-3 py-2 text-sm font-semibold tracking-wider">
+              {store.organization.joinCode}
+            </code>
+            <Button variant="quiet" onClick={copyJoinCode} className="shrink-0">
+              {copied ? 'Kopiert' : 'Kopieren'}
             </Button>
           </div>
         </Card>
@@ -158,16 +159,7 @@ function UserCard({ user }: { user: User }) {
         </label>
       </fieldset>
 
-      <div className="mt-3 flex items-center justify-between border-t border-line-soft pt-2.5">
-        {!isCurrent && (
-          <button
-            type="button"
-            onClick={() => store.setCurrentUser(user.id)}
-            className="text-[11px] text-ink-faint transition hover:text-ink"
-          >
-            Als {user.name.split(' ')[0]} anmelden
-          </button>
-        )}
+      <div className="mt-3 flex items-center justify-end border-t border-line-soft pt-2.5">
         {can.endgueltigLoeschen &&
           (confirming ? (
             <div className="ml-auto flex shrink-0 items-center gap-1.5">

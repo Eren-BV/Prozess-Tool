@@ -12,7 +12,6 @@ import type {
 } from '../../types/process'
 import { incomingEdges, outgoingEdges, startNodes } from '../graph'
 import { isAutomaticKind } from '../nodeKinds'
-import { createId } from '../id'
 import { dueDateFrom } from '../format'
 
 export interface StepView {
@@ -347,7 +346,9 @@ export function createInstance(
   activate: boolean,
 ): SyncResult {
   const instance: ProcessInstance = {
-    id: createId('inst'),
+    // Echte UUID statt createId('inst') seit Paket 6c: process_instances.id ist eine
+    // Postgres-uuid-Spalte (siehe supabase/migrations) - createId()s Format wäre dort ungültig.
+    id: crypto.randomUUID(),
     templateId: template.id,
     // Bewusst eine tiefe Kopie: spätere Änderungen an der Vorlage dürfen laufende
     // Projekte nicht rückwirkend umbauen (Konzept §17).
@@ -448,7 +449,9 @@ function buildNotifications(
   }
 
   return targets.map((target) => ({
-    id: createId('ntf'),
+    // Echte UUID statt createId('ntf') seit Paket 6d: notifications.id ist eine
+    // Postgres-uuid-Spalte.
+    id: crypto.randomUUID(),
     instanceId: instance.id,
     nodeId: node.id,
     roleId: target.roleId,

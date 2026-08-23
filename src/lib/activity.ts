@@ -1,5 +1,4 @@
 import type { ActivityKind, ActivityVisibility, ProjectActivityEntry } from '../types/process'
-import { createId } from './id'
 
 /** Deutsche Bezeichnung je Aktivitäts-Typ - speist Projektakte (gruppiert) und Zeitstrahl (chronologisch). */
 export const ACTIVITY_LABEL: Record<ActivityKind, string> = {
@@ -51,7 +50,9 @@ export function buildActivityEntry(
   } = {},
 ): ProjectActivityEntry {
   return {
-    id: createId('akt'),
+    // Echte UUID statt createId('akt') seit Paket 6d: project_activity.id ist eine
+    // Postgres-uuid-Spalte (siehe supabase/migrations) - createId()s Format wäre dort ungültig.
+    id: crypto.randomUUID(),
     projectId,
     at: opts.at ?? new Date().toISOString(),
     kind,

@@ -6,7 +6,8 @@ import { formatDate, formatRelative } from '../lib/format'
 import { useAppStore } from '../hooks/useAppStore'
 import { usePermissions } from '../hooks/usePermissions'
 import { canSeeProject } from '../lib/permissions'
-import { Badge, Button, EmptyState, ProgressBar, RoleBadge } from './ui'
+import { CreateProjectContainerDialog } from './CreateProjectContainerDialog'
+import { Badge, Button, Card, EmptyState, ProgressBar, RoleBadge } from './ui'
 
 const FILTERS: { key: InstanceStatus | 'alle'; label: string }[] = [
   { key: 'aktiv', label: 'Aktiv' },
@@ -36,6 +37,7 @@ export function InstanceList({
   const store = useAppStore()
   const { can, currentUser } = usePermissions()
   const [filter, setFilter] = useState<InstanceStatus | 'alle'>('aktiv')
+  const [createProjectOpen, setCreateProjectOpen] = useState(false)
 
   const rows = useMemo(
     () =>
@@ -55,6 +57,53 @@ export function InstanceList({
         </p>
       </header>
 
+      <section className="mb-8">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold tracking-wide text-ink-faint uppercase">Bauvorhaben</h2>
+          {can.prozesseStarten && (
+            <Button variant="primary" onClick={() => setCreateProjectOpen(true)}>
+              + Neues Bauvorhaben
+            </Button>
+          )}
+        </div>
+        {store.data.projects.length === 0 ? (
+          <EmptyState
+            title="Noch kein Bauvorhaben"
+            detail="Ein Bauvorhaben bündelt mehrere Prozesse eines Kundenprojekts - mit Phasen, Dateiablage und Beteiligten an einem Ort."
+            action={
+              can.prozesseStarten ? (
+                <Button variant="primary" onClick={() => setCreateProjectOpen(true)}>
+                  + Neues Bauvorhaben
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {store.data.projects.map((project) => {
+              const customer = store.data.contacts.find((c) => c.id === project.customerContactId)
+              const processCount = store.data.instances.filter((i) => i.projectId === project.id).length
+              return (
+                <button key={project.id} type="button" onClick={() => onOpenProject?.(project.id)} className="text-left">
+                  <Card className="h-full transition hover:border-line-soft">
+                    <div className="mb-1.5 flex items-start justify-between gap-2">
+                      <h3 className="min-w-0 truncate text-sm font-semibold">{project.title}</h3>
+                      <Badge className="shrink-0 bg-brand/15 text-brand">{STATUS_BADGE[project.status].label}</Badge>
+                    </div>
+                    <p className="text-xs text-ink-faint">
+                      {customer ? customer.name : 'Kein Kunde hinterlegt'}
+                      {' · '}
+                      {processCount} {processCount === 1 ? 'Prozess' : 'Prozesse'}
+                    </p>
+                  </Card>
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      <h2 className="mb-3 text-sm font-semibold tracking-wide text-ink-faint uppercase">Alle laufenden Prozesse</h2>
       <div className="mb-5 flex flex-wrap gap-1.5">
         {FILTERS.map((item) => (
           <button
@@ -162,6 +211,13 @@ export function InstanceList({
             )
           })}
         </div>
+      )}
+
+      {createProjectOpen && (
+        <CreateProjectContainerDialog
+          onClose={() => setCreateProjectOpen(false)}
+          onCreated={(projectId) => onOpenProject?.(projectId)}
+        />
       )}
     </div>
   )

@@ -1,4 +1,5 @@
 import clsx from 'clsx'
+import { useLayoutEffect, useRef } from 'react'
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react'
 import type { Role, StepStatus } from '../types/process'
 
@@ -45,8 +46,27 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
   return <input className={clsx(CONTROL, className)} {...props} />
 }
 
-export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea className={clsx(CONTROL, 'resize-y leading-relaxed', className)} {...props} />
+/**
+ * Wächst automatisch mit dem Inhalt (z.B. lange KI-generierte Beschreibungen) statt Text
+ * abzuschneiden oder eine interne Scrollleiste zu zeigen - kein `resize-y` mehr nötig, das
+ * würde der Automatik nur in die Quere kommen.
+ */
+export function Textarea({ className, value, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+  }, [value])
+  return (
+    <textarea
+      ref={ref}
+      value={value}
+      className={clsx(CONTROL, 'resize-none overflow-hidden leading-relaxed', className)}
+      {...props}
+    />
+  )
 }
 
 export function Select({ className, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {

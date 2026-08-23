@@ -999,5 +999,6 @@ export function createSeedData(): AppData {
     documentComparisons: [],
     escalationRules: ESCALATION_RULES,
     automationRules: AUTOMATION_RULES,
+    adHocTasks: [],
   }
 }

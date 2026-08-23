@@ -207,7 +207,7 @@ export function CreateProjectDialog({
   )
 }
 
-function ContactPicker({
+export function ContactPicker({
   kind,
   value,
   onChange,

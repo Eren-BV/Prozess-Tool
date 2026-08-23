@@ -48,7 +48,7 @@ const CONNECTORS =
 
 const NOISE = /^(und|der|die|das|dabei|hier|dort|es|dies|außerdem|zudem)\b/i
 
-interface Clause {
+export interface Clause {
   text: string
   /** Zweigzuordnung, falls der Satz sich auf eine vorangegangene Entscheidung bezieht. */
   branch?: 'ja' | 'nein'
@@ -199,7 +199,7 @@ const META_CLAUSE = /^(erstelle|erzeuge|baue|mach(e)?|entwirf|leg(e)? an|ich (br
 /** Der Auslöser steckt bereits im Startknoten und darf nicht doppelt als Aufgabe erscheinen. */
 const TRIGGER_CLAUSE = /\b(kommt|kommen)\b.*\b(rein|herein|an)\b|\bgeht\s+ein\b|\btrifft\s+ein\b|\beingegangen\b|\berreicht uns\b/i
 
-function splitIntoClauses(prompt: string): Clause[] {
+export function splitIntoClauses(prompt: string): Clause[] {
   const normalized = prompt.replace(CONNECTORS, '§').replace(/\s+/g, ' ')
   return normalized
     .split(
@@ -419,7 +419,7 @@ function deriveCategory(nodes: ProcessNode[]): string {
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0]
 }
 
-function capitalize(text: string): string {
+export function capitalize(text: string): string {
   const clean = text.trim()
   if (!clean) return clean
   return clean.charAt(0).toUpperCase() + clean.slice(1)

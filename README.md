@@ -39,7 +39,7 @@ src/
     layout.ts             Automatische Anordnung (Ebenen-Layout)
     shapes.ts             Formen je Bausteintyp und Pfeilverlauf
     graph.ts              Abgeleitete Vorgänger/Nachfolger, topologische Ordnung
-  hooks/useAppStore.tsx   Zentraler Zustand, Persistenz im Browser
+  hooks/useAppStore.tsx   Zentraler Zustand, Persistenz in Supabase (Realtime-synchronisiert)
   components/             Oberfläche
 ```
 
@@ -99,18 +99,28 @@ weiterverwenden.
 Der Co-Pilot ändert nie von sich aus etwas — jeder Befund ist ein Vorschlag mit
 „Übernehmen".
 
-## Daten
+## Anmeldung & Daten
 
-Alles liegt in `localStorage` (`buildvision-prozesse:v2`). Beim ersten Start werden
-Demo-Rollen, -Benutzer, -Teams, -Qualifikationen und mehrere laufende Projekte angelegt;
-die Projekte werden echt durch die Engine gefahren, damit der gezeigte Zustand einer ist,
-den die Engine auch selbst erzeugen kann. „Demo zurücksetzen" stellt den
-Auslieferungszustand wieder her (zweistufig: Klick, dann „Wirklich zurücksetzen").
+Echtes Mehrmandanten-Produkt: jede Organisation (Betrieb) sieht ausschließlich ihre eigenen
+Daten, durchgesetzt per Row-Level-Security in Postgres, nicht nur clientseitig. Alles liegt in
+Supabase (Postgres + Auth + Realtime) — echte Registrierung/Anmeldung statt Demo-Nutzerwechsel,
+neue Kolleg:innen treten über den Einladungscode ihrer Organisation bei, jede Änderung
+synchronisiert live zwischen allen angemeldeten Geräten derselben Organisation. Ein
+Supabase-Projekt + `.env.local` (siehe `.env.local.example`) sind Voraussetzung, das SQL-Schema
+liegt in `supabase/migrations/` (fünf Dateien, der Reihe nach im SQL Editor ausführen). Kein
+lokaler Demo-Modus mehr — es gibt nichts mehr zurückzusetzen.
+
+Mehrere Prozesse eines Kundenprojekts lassen sich zu einem **Bauvorhaben** bündeln (Phasen,
+Dateiablage, Beteiligte an einem Ort - Nav-Punkt „Projekte"), unabhängig davon lassen sich
+**eigenständige Aufgaben** direkt einer Person zuweisen, ohne dass dafür ein Prozess laufen
+muss (Nav-Punkt „Aufgaben"). Auswertungen sind nach Mitarbeiter, Bauvorhaben oder Prozessschritt
+umschaltbar. Checklisten lassen sich wie Prozesse per KI aus einer Freitextbeschreibung
+erzeugen.
 
 ## Noch nicht enthalten
 
-Alles, was zwingend einen Server voraussetzt: Prozessstart per echtem Webhook/E-Mail,
-echtes Cron-Scheduling für wiederkehrende Prozesse, echte Mehrbenutzer-Gleichzeitigkeit
-(„Benutzer wechseln" ist eine Demo-Auswahl im selben Browser, keine echte Anmeldung),
-KI-Agenten mit eigenständiger Ausführung. Das ist eine bewusste, noch offene
-Architektur-Entscheidung — siehe [CLAUDE.md](./CLAUDE.md) Abschnitt „Offen".
+Prozessstart per echtem Webhook/E-Mail, echtes Cron-Scheduling für wiederkehrende Prozesse,
+KI-Agenten mit eigenständiger Ausführung — diese drei brauchen zusätzlich zur bestehenden
+Supabase-Anbindung noch eine serverseitige Ausführungsumgebung (Edge Functions/Scheduler), sind
+aber nicht mehr grundsätzlich blockiert. Siehe [CLAUDE.md](./CLAUDE.md) Abschnitt „Vor echtem
+Launch noch zu erledigen" für den einzigen noch offenen Punkt (eigener SMTP-Anbieter).
