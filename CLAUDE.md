@@ -444,16 +444,21 @@ nicht Teil der ursprünglichen Vorgabe.
 
 ## Vor echtem Launch noch zu erledigen
 
-**Eigener SMTP-Anbieter in Supabase.** Der eingebaute Mailer (Authentication → Emails,
-Standardeinstellung) ist von Supabase bewusst stark ratenlimitiert und nur für
+**Erledigt: Eigener SMTP-Anbieter.** Der eingebaute Mailer (Authentication → Emails,
+Standardeinstellung) war von Supabase bewusst stark ratenlimitiert und nur für
 Entwicklung/Tests gedacht - beim Verifizieren von Paket 6a lief das Projekt live in "email rate
-limit exceeded", schon nach zwei, drei Registrierungen kurz hintereinander. Für den
-Produktivbetrieb (Registrierung neuer Kunden-Organisationen, siehe "Mehrere Kunden als
-Produkt"-Entscheidung oben) muss unter Project Settings → Auth → SMTP Settings ein eigener
-Anbieter (z.B. Resend, Postmark, SendGrid, Amazon SES) hinterlegt werden - danach entfällt das
-Limit vollständig. Reine Konfigurationsaufgabe, keine Code-Änderung nötig. "Confirm email"
-(Authentication → Providers → Email) wurde zum Testen zwischenzeitlich ausgeschaltet - vor Launch
-wieder einschalten oder bewusst so lassen, das ist eine Produktentscheidung, keine technische.
+limit exceeded", schon nach zwei, drei Registrierungen kurz hintereinander. Jetzt behoben: Resend
+an `build-vision.de` angebunden (Domain per DKIM/SPF-Einträgen verifiziert), Zugangsdaten unter
+Project Settings → Auth → SMTP Settings hinterlegt. Per Auth Logs bestätigt (`Env
+GOTRUE_RATE_LIMIT_EMAIL_SENT changed, updating Email limiter from 2/1h to 30`) und per echter
+Zustellung verifiziert (Passwort-Zurücksetzen-Mail an `info@build-vision.de` ausgelöst über
+`POST /auth/v1/recover`, im Postfach angekommen).
+
+**Bewusste Produktentscheidung (nicht mehr offen):** "Confirm email" (Authentication →
+Providers → Email) bleibt ausgeschaltet - neue Registrierungen bekommen sofort eine aktive
+Session, ohne die E-Mail-Adresse zu bestätigen. Nutzer-Entscheidung nach Abwägung, kein
+technischer Kompromiss - falls das später doch geändert werden soll, ist es ein einzelner
+Schalter in Supabase, keine Code-Änderung.
 
 ## Falls die Architektur-Review nicht mehr zugänglich ist
 
