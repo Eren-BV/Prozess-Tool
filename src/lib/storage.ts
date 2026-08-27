@@ -25,6 +25,8 @@ function emptyAppData(): AppData {
     escalationRules: [],
     automationRules: [],
     adHocTasks: [],
+    processGroups: [],
+    projectTypes: [],
   }
 }
 

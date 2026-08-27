@@ -5,6 +5,7 @@ import { useAppStore } from '../hooks/useAppStore'
 import { usePermissions } from '../hooks/usePermissions'
 import { canSeeProject } from '../lib/permissions'
 import { CONTACT_KIND_LABEL } from '../lib/contacts'
+import { ContactImportDialog } from './ContactImportDialog'
 import { Badge, Button, EmptyState, Field, Input, Select, Textarea } from './ui'
 
 const CONTACT_KIND_COLOR: Record<ContactKind, string> = {
@@ -30,6 +31,7 @@ export function ContactManager({ onOpenProject }: { onOpenProject: (instanceId: 
   const [query, setQuery] = useState('')
   const [kindFilter, setKindFilter] = useState<ContactKind | 'alle'>('alle')
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
 
   const visibleContacts = useMemo(() => {
     if (can.kontakteSichtbarkeit === 'alle') return store.data.contacts
@@ -77,15 +79,18 @@ export function ContactManager({ onOpenProject }: { onOpenProject: (instanceId: 
           </p>
         </div>
         {canEditContacts && (
-          <Button
-            variant="primary"
-            onClick={() => {
-              const id = store.addContact({ name: 'Neuer Kontakt', kind: 'kunde' })
-              setEditingId(id)
-            }}
-          >
-            Kontakt anlegen
-          </Button>
+          <div className="flex gap-2">
+            <Button onClick={() => setImportOpen(true)}>Adressen importieren</Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                const id = store.addContact({ name: 'Neuer Kontakt', kind: 'kunde' })
+                setEditingId(id)
+              }}
+            >
+              Kontakt anlegen
+            </Button>
+          </div>
         )}
       </header>
 
@@ -126,6 +131,8 @@ export function ContactManager({ onOpenProject }: { onOpenProject: (instanceId: 
           ))}
         </div>
       )}
+
+      {importOpen && <ContactImportDialog onClose={() => setImportOpen(false)} />}
 
       {editing && (
         <ContactEditor
@@ -224,7 +231,23 @@ function ContactEditor({
         </header>
         <div className="space-y-3 p-5">
           <fieldset disabled={!canEdit} className="space-y-3 disabled:opacity-70">
-            <Field label="Name">
+            <div className="grid grid-cols-[1fr_2fr] gap-3">
+              <Field label="Anrede">
+                <Input value={contact.salutation ?? ''} onChange={(e) => update({ salutation: e.target.value || undefined })} />
+              </Field>
+              <Field label="Titel">
+                <Input value={contact.title ?? ''} onChange={(e) => update({ title: e.target.value || undefined })} />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Vorname">
+                <Input value={contact.firstName ?? ''} onChange={(e) => update({ firstName: e.target.value || undefined })} />
+              </Field>
+              <Field label="Nachname">
+                <Input value={contact.lastName ?? ''} onChange={(e) => update({ lastName: e.target.value || undefined })} />
+              </Field>
+            </div>
+            <Field label="Name" hint="Wird in Listen und der Suche angezeigt.">
               <Input value={contact.name} onChange={(e) => update({ name: e.target.value })} />
             </Field>
             <Field label="Art">
@@ -236,19 +259,49 @@ function ContactEditor({
                 ))}
               </Select>
             </Field>
-            <Field label="Firma">
-              <Input value={contact.company ?? ''} onChange={(e) => update({ company: e.target.value || undefined })} />
-            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Firma">
+                <Input value={contact.company ?? ''} onChange={(e) => update({ company: e.target.value || undefined })} />
+              </Field>
+              <Field label="Branche">
+                <Input value={contact.industry ?? ''} onChange={(e) => update({ industry: e.target.value || undefined })} />
+              </Field>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <Field label="E-Mail">
                 <Input value={contact.email ?? ''} onChange={(e) => update({ email: e.target.value || undefined })} />
               </Field>
+              <Field label="Website">
+                <Input value={contact.website ?? ''} onChange={(e) => update({ website: e.target.value || undefined })} />
+              </Field>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
               <Field label="Telefon">
                 <Input value={contact.phone ?? ''} onChange={(e) => update({ phone: e.target.value || undefined })} />
               </Field>
+              <Field label="Mobil">
+                <Input value={contact.mobile ?? ''} onChange={(e) => update({ mobile: e.target.value || undefined })} />
+              </Field>
+              <Field label="Fax">
+                <Input value={contact.fax ?? ''} onChange={(e) => update({ fax: e.target.value || undefined })} />
+              </Field>
             </div>
-            <Field label="Anschrift">
+            <Field label="Straße">
+              <Input value={contact.street ?? ''} onChange={(e) => update({ street: e.target.value || undefined })} />
+            </Field>
+            <div className="grid grid-cols-[1fr_2fr] gap-3">
+              <Field label="PLZ">
+                <Input value={contact.postalCode ?? ''} onChange={(e) => update({ postalCode: e.target.value || undefined })} />
+              </Field>
+              <Field label="Ort">
+                <Input value={contact.city ?? ''} onChange={(e) => update({ city: e.target.value || undefined })} />
+              </Field>
+            </div>
+            <Field label="Anschrift (Freitext)" hint="Nur falls Straße/PLZ/Ort nicht ausreichen.">
               <Input value={contact.address ?? ''} onChange={(e) => update({ address: e.target.value || undefined })} />
+            </Field>
+            <Field label="Priorität">
+              <Input value={contact.priority ?? ''} onChange={(e) => update({ priority: e.target.value || undefined })} />
             </Field>
             <Field label="Notizen">
               <Textarea rows={3} value={contact.notes ?? ''} onChange={(e) => update({ notes: e.target.value || undefined })} />

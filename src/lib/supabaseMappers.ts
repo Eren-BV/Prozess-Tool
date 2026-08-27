@@ -14,12 +14,15 @@ import type {
   ChecklistTemplate,
   DocumentComparison,
   EscalationRule,
+  ProcessGroup,
   ProcessInstance,
   ProcessTemplate,
   Project,
   ProjectActivityEntry,
+  ProjectType,
   QualificationType,
   Role,
+  System,
   Team,
   User,
 } from '../types/process'
@@ -158,6 +161,18 @@ export interface ContactRow {
   phone: string | null
   address: string | null
   notes: string | null
+  first_name: string | null
+  last_name: string | null
+  salutation: string | null
+  title: string | null
+  mobile: string | null
+  fax: string | null
+  website: string | null
+  postal_code: string | null
+  city: string | null
+  street: string | null
+  industry: string | null
+  priority: string | null
 }
 
 export function mapContactFromDb(row: ContactRow): Contact {
@@ -170,6 +185,18 @@ export function mapContactFromDb(row: ContactRow): Contact {
     phone: row.phone ?? undefined,
     address: row.address ?? undefined,
     notes: row.notes ?? undefined,
+    firstName: row.first_name ?? undefined,
+    lastName: row.last_name ?? undefined,
+    salutation: row.salutation ?? undefined,
+    title: row.title ?? undefined,
+    mobile: row.mobile ?? undefined,
+    fax: row.fax ?? undefined,
+    website: row.website ?? undefined,
+    postalCode: row.postal_code ?? undefined,
+    city: row.city ?? undefined,
+    street: row.street ?? undefined,
+    industry: row.industry ?? undefined,
+    priority: row.priority ?? undefined,
   }
 }
 
@@ -186,6 +213,18 @@ export function mapContactToDb(contact: Partial<Contact>, organizationId?: strin
   if (contact.phone !== undefined) out.phone = contact.phone ?? null
   if (contact.address !== undefined) out.address = contact.address ?? null
   if (contact.notes !== undefined) out.notes = contact.notes ?? null
+  if (contact.firstName !== undefined) out.first_name = contact.firstName ?? null
+  if (contact.lastName !== undefined) out.last_name = contact.lastName ?? null
+  if (contact.salutation !== undefined) out.salutation = contact.salutation ?? null
+  if (contact.title !== undefined) out.title = contact.title ?? null
+  if (contact.mobile !== undefined) out.mobile = contact.mobile ?? null
+  if (contact.fax !== undefined) out.fax = contact.fax ?? null
+  if (contact.website !== undefined) out.website = contact.website ?? null
+  if (contact.postalCode !== undefined) out.postal_code = contact.postalCode ?? null
+  if (contact.city !== undefined) out.city = contact.city ?? null
+  if (contact.street !== undefined) out.street = contact.street ?? null
+  if (contact.industry !== undefined) out.industry = contact.industry ?? null
+  if (contact.priority !== undefined) out.priority = contact.priority ?? null
   return out
 }
 
@@ -289,6 +328,9 @@ export interface ProcessTemplateRow {
   suggestions: ProcessTemplate['suggestions'] | null
   nodes: ProcessTemplate['nodes']
   edges: ProcessTemplate['edges']
+  source_prompt: string | null
+  created_by_user_id: string | null
+  process_group_id: string | null
   created_at: string
   updated_at: string
 }
@@ -315,6 +357,9 @@ export function mapProcessTemplateFromDb(row: ProcessTemplateRow): ProcessTempla
     suggestions: row.suggestions ?? undefined,
     nodes: row.nodes,
     edges: row.edges,
+    sourcePrompt: row.source_prompt ?? undefined,
+    createdByUserId: row.created_by_user_id ?? undefined,
+    processGroupId: row.process_group_id ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -347,6 +392,9 @@ export function mapProcessTemplateToDb(
   if (t.suggestions !== undefined) out.suggestions = t.suggestions ?? null
   if (t.nodes !== undefined) out.nodes = t.nodes
   if (t.edges !== undefined) out.edges = t.edges
+  if (t.sourcePrompt !== undefined) out.source_prompt = t.sourcePrompt ?? null
+  if (t.createdByUserId !== undefined) out.created_by_user_id = t.createdByUserId ?? null
+  if (t.processGroupId !== undefined) out.process_group_id = t.processGroupId ?? null
   if (t.updatedAt !== undefined) out.updated_at = t.updatedAt
   return out
 }
@@ -429,6 +477,7 @@ export interface ProjectRow {
   status: Project['status']
   customer_contact_id: string | null
   folder_note: string | null
+  project_type_id: string | null
   phases: Project['phases']
   files: Project['files'] | null
   documents: Project['documents'] | null
@@ -446,6 +495,7 @@ export function mapProjectFromDb(row: ProjectRow): Project {
     status: row.status,
     customerContactId: row.customer_contact_id ?? undefined,
     folderNote: row.folder_note ?? undefined,
+    projectTypeId: row.project_type_id ?? undefined,
     phases: row.phases,
     files: row.files ?? undefined,
     documents: row.documents ?? undefined,
@@ -465,6 +515,7 @@ export function mapProjectToDb(project: Project, organizationId?: string): Recor
     status: project.status,
     customer_contact_id: project.customerContactId ?? null,
     folder_note: project.folderNote ?? null,
+    project_type_id: project.projectTypeId ?? null,
     phases: project.phases,
     files: project.files ?? null,
     documents: project.documents ?? null,
@@ -682,6 +733,28 @@ export function mapDocumentComparisonToDb(c: DocumentComparison, organizationId?
   return out
 }
 
+export interface SystemRow {
+  id: string
+  organization_id: string
+  name: string
+  kind: System['kind']
+  settings: System['settings'] | null
+}
+
+export function mapSystemFromDb(row: SystemRow): System {
+  return { id: row.id, name: row.name, kind: row.kind, settings: row.settings ?? undefined }
+}
+
+export function mapSystemToDb(system: Partial<System>, organizationId?: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (system.id !== undefined) out.id = system.id
+  if (organizationId !== undefined) out.organization_id = organizationId
+  if (system.name !== undefined) out.name = system.name
+  if (system.kind !== undefined) out.kind = system.kind
+  if ('settings' in system) out.settings = system.settings ?? null
+  return out
+}
+
 export interface QualificationTypeRow {
   id: string
   organization_id: string
@@ -703,5 +776,60 @@ export function mapQualificationTypeToDb(
   if (type.name !== undefined) out.name = type.name
   if (type.category !== undefined) out.category = type.category
   if (type.description !== undefined) out.description = type.description ?? null
+  return out
+}
+
+export interface ProcessGroupRow {
+  id: string
+  organization_id: string
+  name: string
+  description: string | null
+  sort_order: number
+}
+
+export function mapProcessGroupFromDb(row: ProcessGroupRow): ProcessGroup {
+  return { id: row.id, name: row.name, description: row.description ?? undefined, order: row.sort_order }
+}
+
+export function mapProcessGroupToDb(group: Partial<ProcessGroup>, organizationId?: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (group.id !== undefined) out.id = group.id
+  if (organizationId !== undefined) out.organization_id = organizationId
+  if (group.name !== undefined) out.name = group.name
+  if (group.description !== undefined) out.description = group.description ?? null
+  if (group.order !== undefined) out.sort_order = group.order
+  return out
+}
+
+export interface ProjectTypeRow {
+  id: string
+  organization_id: string
+  name: string
+  description: string | null
+  default_phases: ProjectType['defaultPhases']
+  default_template_ids: ProjectType['defaultTemplateIds'] | null
+  default_process_group_ids: ProjectType['defaultProcessGroupIds'] | null
+}
+
+export function mapProjectTypeFromDb(row: ProjectTypeRow): ProjectType {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description ?? undefined,
+    defaultPhases: row.default_phases ?? [],
+    defaultTemplateIds: row.default_template_ids ?? undefined,
+    defaultProcessGroupIds: row.default_process_group_ids ?? undefined,
+  }
+}
+
+export function mapProjectTypeToDb(type: Partial<ProjectType>, organizationId?: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (type.id !== undefined) out.id = type.id
+  if (organizationId !== undefined) out.organization_id = organizationId
+  if (type.name !== undefined) out.name = type.name
+  if (type.description !== undefined) out.description = type.description ?? null
+  if (type.defaultPhases !== undefined) out.default_phases = type.defaultPhases
+  if (type.defaultTemplateIds !== undefined) out.default_template_ids = type.defaultTemplateIds ?? null
+  if (type.defaultProcessGroupIds !== undefined) out.default_process_group_ids = type.defaultProcessGroupIds ?? null
   return out
 }

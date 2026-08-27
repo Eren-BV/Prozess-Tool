@@ -20,12 +20,14 @@ export const CONDITION_FIELD_LABEL: Record<AutomationConditionField, string> = {
   rolle: 'und die Rolle des Schritts ist',
   prioritaet: 'und die Priorität ist',
   vorlage: 'und die Prozessvorlage ist',
+  schritt: 'und der Schritt ist',
 }
 
 export const ACTION_KIND_LABEL: Record<AutomationActionKind, string> = {
   benachrichtigen: 'Rolle benachrichtigen',
   prioritaet_setzen: 'Priorität setzen',
   aktivitaet_eintragen: 'In Projektakte eintragen',
+  projekt_status_setzen: 'Projektstatus setzen',
 }
 
 export interface AutomationEvent {
@@ -45,6 +47,8 @@ function conditionMatches(event: AutomationEvent, condition: AutomationCondition
         : (event.instance.snapshot.priority ?? 'normal') === condition.value
     case 'vorlage':
       return event.instance.templateId === condition.value
+    case 'schritt':
+      return event.node?.id === condition.value && event.instance.templateId === condition.templateId
     default:
       return true
   }
@@ -63,6 +67,8 @@ export function describeAction(action: AutomationAction): string {
       return `Priorität setzen auf „${action.priority ?? '—'}"`
     case 'aktivitaet_eintragen':
       return action.text ? `In Projektakte eintragen: „${action.text}"` : 'In Projektakte eintragen'
+    case 'projekt_status_setzen':
+      return `Projektstatus setzen auf „${action.projectStatus ?? '—'}"`
     default:
       return ''
   }

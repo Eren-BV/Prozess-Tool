@@ -1,7 +1,9 @@
+import { useLayoutEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
-import type { Duration, DurationUnit, ProcessNode, ProcessTemplate, Role } from '../types/process'
+import type { Duration, DurationUnit, ProcessNode, ProcessTemplate, Role, System } from '../types/process'
 import { NODE_KINDS } from '../lib/nodeKinds'
-import { incomingEdges, outgoingEdges, topologicalOrder } from '../lib/graph'
+import { branchOrder, incomingEdges, outgoingEdges, topologicalOrder } from '../lib/graph'
+import { computeStepPlannedCost, formatEuro } from '../lib/cost'
 import { useAppStore } from '../hooks/useAppStore'
 import { Badge } from './ui'
 
@@ -25,21 +27,42 @@ export function TextView({
 }: {
   template: ProcessTemplate
   roles: Role[]
-  systems: string[]
+  systems: System[]
   selectedNodeId?: string
   onSelectNode: (id: string) => void
 }) {
-  const ordered = topologicalOrder(template)
+  const [order, setOrder] = useState<'fortlaufend' | 'zweige'>('fortlaufend')
+  const steps =
+    order === 'fortlaufend'
+      ? topologicalOrder(template).map((node, i) => ({ node, label: String(i + 1) }))
+      : branchOrder(template)
 
   return (
     <div className="p-6">
-      <p className="mb-3 text-sm text-ink-soft">
-        Dieselben Daten wie im Bild. Jede Änderung hier ist sofort auch in der grafischen Ansicht sichtbar.
-      </p>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-ink-soft">
+          Dieselben Daten wie im Bild. Jede Änderung hier ist sofort auch in der grafischen Ansicht sichtbar.
+        </p>
+        <div className="flex shrink-0 rounded-lg bg-surface-2 p-0.5">
+          {(['fortlaufend', 'zweige'] as const).map((item) => (
+            <button
+              key={item}
+              type="button"
+              onClick={() => setOrder(item)}
+              className={clsx(
+                'rounded-md px-3 py-1.5 text-xs font-medium transition',
+                order === item ? 'bg-surface-3 text-ink' : 'text-ink-faint hover:text-ink',
+              )}
+            >
+              {item === 'fortlaufend' ? 'Fortlaufend' : 'Nach Zweigen (a/b)'}
+            </button>
+          ))}
+        </div>
+      </div>
 
       <datalist id="systeme-text">
         {systems.map((s) => (
-          <option key={s} value={s} />
+          <option key={s.id} value={s.name} />
         ))}
       </datalist>
       <datalist id="bereiche-text">
@@ -58,8 +81,9 @@ export function TextView({
               <Th className="w-36">Verantwortlicher</Th>
               <Th className="w-28">Bereich</Th>
               <Th className="w-28">System</Th>
-              <Th className="w-64">Beschreibung / Bedingung</Th>
+              <Th className="w-80">Beschreibung / Bedingung</Th>
               <Th className="w-24">Soll-Zeit</Th>
+              <Th className="w-24">Kosten</Th>
               <Th className="w-40">Vorgänger</Th>
               <Th className="w-48">Nachfolger</Th>
               <Th className="w-24">Benachr.</Th>
@@ -68,13 +92,13 @@ export function TextView({
             </tr>
           </thead>
           <tbody>
-            {ordered.map((node, index) => (
+            {steps.map(({ node, label }) => (
               <Row
                 key={node.id}
                 template={template}
                 node={node}
                 roles={roles}
-                index={index}
+                label={label}
                 selected={node.id === selectedNodeId}
                 onSelect={() => onSelectNode(node.id)}
               />
@@ -98,14 +122,14 @@ function Row({
   template,
   node,
   roles,
-  index,
+  label,
   selected,
   onSelect,
 }: {
   template: ProcessTemplate
   node: ProcessNode
   roles: Role[]
-  index: number
+  label: string
   selected: boolean
   onSelect: () => void
 }) {
@@ -129,7 +153,7 @@ function Row({
         selected ? 'border-l-brand bg-brand/5' : 'border-l-transparent hover:bg-surface-2',
       )}
     >
-      <Td className="pt-2 text-ink-faint tabular-nums">{index + 1}</Td>
+      <Td className="pt-2 text-ink-faint tabular-nums">{label}</Td>
 
       <Td>
         <div className="flex items-center gap-1.5 pt-1" onClick={(e) => e.stopPropagation()}>
@@ -210,28 +234,28 @@ function Row({
 
       <Td>
         {node.kind === 'entscheidung' ? (
-          <input
+          <CellTextarea
             value={node.condition ?? ''}
-            onChange={(e) => update({ condition: e.target.value })}
-            onClick={(e) => e.stopPropagation()}
+            onChange={(v) => update({ condition: v })}
             placeholder="Woran wird entschieden?"
-            className={CELL_INPUT}
           />
         ) : isTerminal ? (
           <Dash />
         ) : (
-          <input
+          <CellTextarea
             value={node.description ?? ''}
-            onChange={(e) => update({ description: e.target.value || undefined })}
-            onClick={(e) => e.stopPropagation()}
+            onChange={(v) => update({ description: v || undefined })}
             placeholder="Was genau ist zu tun?"
-            className={CELL_INPUT}
           />
         )}
       </Td>
 
       <Td>
         {isTerminal ? <Dash /> : <DurationCell value={node.duration} onChange={(duration) => update({ duration })} />}
+      </Td>
+
+      <Td className="pt-2 text-ink-soft tabular-nums">
+        {isTerminal ? <Dash /> : formatEuro(computeStepPlannedCost(node, roles))}
       </Td>
 
       <Td className="pt-2 text-ink-soft">
@@ -283,6 +307,41 @@ function Row({
 
 function Dash() {
   return <span className="text-ink-faint">—</span>
+}
+
+/**
+ * Wächst wie `components/ui.tsx`s `Textarea` automatisch mit dem Inhalt, aber im schlichten
+ * `CELL_INPUT`-Look statt der umrandeten Formularoptik - sonst würde diese eine Zelle optisch
+ * aus der Zeile herausfallen. Löst, dass langer Text in einem einzeiligen `<input>` unfokussiert
+ * einfach im Feld verschwand, ohne jedes Anzeichen (kein Auslassungszeichen, kein Zeilenumbruch).
+ */
+function CellTextarea({
+  value,
+  onChange,
+  placeholder,
+}: {
+  value: string
+  onChange: (value: string) => void
+  placeholder?: string
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+  }, [value])
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      onClick={(e) => e.stopPropagation()}
+      placeholder={placeholder}
+      className={clsx(CELL_INPUT, 'resize-none overflow-hidden leading-snug')}
+    />
+  )
 }
 
 const UNIT_SHORT: Record<DurationUnit, string> = { min: 'Min', std: 'Std', tage: 'Tg', wochen: 'Wo' }

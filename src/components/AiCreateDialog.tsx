@@ -32,17 +32,26 @@ export function AiCreateDialog({
 
   const generate = () => {
     if (prompt.trim().length < 15) return
-    setDraft(generateProcess(prompt, store.data.roles, { templates: store.data.templates, checklistTemplates: store.data.checklistTemplates }))
+    setDraft(
+      generateProcess(
+        prompt,
+        store.data.roles,
+        { templates: store.data.templates, checklistTemplates: store.data.checklistTemplates },
+        store.data.systems,
+        store.data.processGroups,
+      ),
+    )
   }
 
   const accept = () => {
     if (!draft) return
     const id = store.createTemplate(draft.name, draft.category)
     store.updateTemplate(id, {
-      description: draft.description,
+      sourcePrompt: draft.sourcePrompt,
       // Die vom Assistenten erzeugten Knoten ersetzen den automatisch angelegten Start.
       nodes: draft.nodes,
       edges: draft.edges,
+      processGroupId: draft.processGroupId,
     })
     onCreated(id)
     onClose()

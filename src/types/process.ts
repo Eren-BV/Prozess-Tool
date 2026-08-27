@@ -218,8 +218,22 @@ export interface ProcessTemplate {
   suggestions?: ImprovementSuggestion[]
   nodes: ProcessNode[]
   edges: ProcessEdge[]
+  /** Roher KI-Prompt, falls per KI erstellt - bewusst getrennt von `description` (das auch für
+   * die Suche und den Versions-Diff genutzt wird und dort nicht den Prompt zeigen soll). */
+  sourcePrompt?: string
+  createdByUserId?: string
+  /** Übergeordnete Gliederung (Konzept "Prozessgruppen") - zusätzlich zum freien `category`-Textfeld, das für Suche/Versions-Diff unverändert bleibt. */
+  processGroupId?: string
   createdAt: string
   updatedAt: string
+}
+
+/** Übergeordnete Gliederung der Prozessbibliothek (Konzept "Prozessgruppen") - eigene Reihenfolge, damit sich bei großen Projekten grob darstellen lässt, welche Gruppe nach welcher kommt. */
+export interface ProcessGroup {
+  id: string
+  name: string
+  description?: string
+  order: number
 }
 
 // --- Verbesserungskreislauf (Konzept "Verbesserungsvorschläge", "Lessons Learned", "Wirksamkeitsprüfung") --------
@@ -286,6 +300,8 @@ export interface Permissions {
   modulAufgaben: boolean
   modulChecklisten: boolean
   modulRollenBenutzer: boolean
+  /** Sichtbarkeit des Stammdaten-Bereichs (Prozessgruppen/Projektarten/Projektstatus-Regeln/Systeme) - Bearbeiten innerhalb bleibt weiterhin über `benutzerverwaltung` geregelt. */
+  modulStammdaten: boolean
   /** Nur zugewiesene Projekte (eigene Rolle in `involvedRoleIds`) statt aller. */
   projekteSichtbarkeit: 'alle' | 'zugewiesen'
   prozesseBearbeiten: boolean
@@ -386,6 +402,19 @@ export interface Contact {
   phone?: string
   address?: string
   notes?: string
+  /** Zusätzliche Felder für den Adress-Import (Konzept "Adressen-Import") - alle optional, da der Import ohne Pflichtfelder auskommt. */
+  firstName?: string
+  lastName?: string
+  salutation?: string
+  title?: string
+  mobile?: string
+  fax?: string
+  website?: string
+  postalCode?: string
+  city?: string
+  street?: string
+  industry?: string
+  priority?: string
 }
 
 /** Ein externer Beteiligter an einem konkreten Projekt, mit seiner Rolle darin. */
@@ -533,6 +562,8 @@ export interface Project {
   customerContactId?: string
   /** Freitext-Verweis auf die Unterlagenablage - siehe README zur Grenze bei echtem Dateisystemzugriff. */
   folderNote?: string
+  /** Bestimmt Standard-Phasen und automatisch gestartete Prozesse beim Anlegen (Konzept "Projektarten"). */
+  projectTypeId?: string
   phases: ProjectPhase[]
   /** Projektebene statt je Prozess, weil sich mehrere Prozesse einer Phase eine Ablage teilen. */
   files?: ProjectFile[]
@@ -549,6 +580,27 @@ export interface ProjectPhase {
   id: string
   name: string
   order: number
+}
+
+export interface ProjectTypeDefaultPhase {
+  name: string
+  order: number
+}
+
+/**
+ * Projektart (Konzept "Projektarten"): frei definierbarer Standard, den ein Betrieb je Art von
+ * Bauvorhaben einrichtet - Standard-Phasen und Prozesse/Prozessgruppen, die beim Anlegen eines
+ * Projekts dieser Art automatisch mitgestartet werden.
+ */
+export interface ProjectType {
+  id: string
+  name: string
+  description?: string
+  defaultPhases: ProjectTypeDefaultPhase[]
+  /** Einzelne Vorlagen, die beim Anlegen automatisch gestartet werden. */
+  defaultTemplateIds?: string[]
+  /** Ganze Prozessgruppen (alle ihre aktiven Vorlagen), zusätzlich zu einzelnen Vorlagen. */
+  defaultProcessGroupIds?: string[]
 }
 
 export type ActivityKind =
@@ -664,16 +716,20 @@ export interface EscalationRule {
 
 export type AutomationTriggerKind = 'schritt_abgeschlossen' | 'schritt_ueberfaellig' | 'prozess_gestartet'
 
-export type AutomationConditionField = 'rolle' | 'prioritaet' | 'vorlage'
+export type AutomationConditionField = 'rolle' | 'prioritaet' | 'vorlage' | 'schritt'
 
 /** Eine Bedingung innerhalb einer Regel - alle Bedingungen einer Regel müssen zutreffen (UND-Verknüpfung). */
 export interface AutomationCondition {
   field: AutomationConditionField
-  /** roleId | Priority | templateId, je nach `field`. */
+  /** roleId | Priority | templateId | nodeId, je nach `field`. */
   value: string
+  /** Nur bei field === 'schritt': Vorlage, zu der die Node-ID in `value` gehört - Node-IDs sind
+   * nicht vorlagenübergreifend eindeutig, erst zusammen mit `templateId` ist "dieser Schritt in
+   * dieser Vorlage" eindeutig bestimmt. */
+  templateId?: string
 }
 
-export type AutomationActionKind = 'benachrichtigen' | 'prioritaet_setzen' | 'aktivitaet_eintragen'
+export type AutomationActionKind = 'benachrichtigen' | 'prioritaet_setzen' | 'aktivitaet_eintragen' | 'projekt_status_setzen'
 
 export interface AutomationAction {
   kind: AutomationActionKind
@@ -683,6 +739,8 @@ export interface AutomationAction {
   priority?: Priority
   /** Freitext bei 'benachrichtigen' (Meldungstext) und 'aktivitaet_eintragen' (Eintrag in der Projektakte). */
   text?: string
+  /** Bei kind === 'projekt_status_setzen': neuer Status des über instance.projectId verknüpften Projekts. */
+  projectStatus?: InstanceStatus
 }
 
 /**
@@ -792,6 +850,27 @@ export interface AdHocTask {
   completedAt?: string
 }
 
+export type SystemKind = 'mail' | 'api' | 'sonstiges'
+
+/**
+ * Ein im Betrieb genutztes System (Konzept "Systeme verwalten") - mit den wichtigsten
+ * Eigenschaften je nach Art, statt nur eines Namens. Die KI bezieht sich bei der
+ * Prozesserstellung bevorzugt auf hier hinterlegte Systeme (siehe `lib/ai/generator.ts`).
+ */
+export interface System {
+  id: string
+  name: string
+  kind: SystemKind
+  settings?: {
+    host?: string
+    port?: string
+    username?: string
+    password?: string
+    apiEndpoint?: string
+    apiKey?: string
+  }
+}
+
 export interface AppData {
   roles: Role[]
   users: User[]
@@ -803,7 +882,7 @@ export interface AppData {
   checklistTemplates: ChecklistTemplate[]
   notifications: AppNotification[]
   /** Zuvor angelegte Systeme für die Auswahl im Editor (Freitext bleibt möglich). */
-  systems: string[]
+  systems: System[]
   /** Demo-Personalisierung ohne echte Anmeldung - siehe hooks/useCurrentUser. */
   currentUserId?: string
 
@@ -813,4 +892,6 @@ export interface AppData {
   escalationRules: EscalationRule[]
   automationRules: AutomationRule[]
   adHocTasks: AdHocTask[]
+  processGroups: ProcessGroup[]
+  projectTypes: ProjectType[]
 }

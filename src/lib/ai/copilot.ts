@@ -38,6 +38,32 @@ export function analyzeProcess(template: ProcessTemplate, roles: Role[], scope: 
   }
 }
 
+interface FreeTextRoute {
+  keywords: RegExp
+  scope: AnalysisScope
+}
+
+const FREE_TEXT_ROUTES: FreeTextRoute[] = [
+  { keywords: /fehlt|lücke|vergessen/i, scope: 'luecken' },
+  { keywords: /verantwort|zuständig|rolle/i, scope: 'verantwortlichkeiten' },
+  { keywords: /automat|digital/i, scope: 'automatisierung' },
+  { keywords: /struktur|verbesser|sackgasse|fehler|falsch/i, scope: 'verbessern' },
+]
+
+const ALL_SCOPES: AnalysisScope[] = ['verbessern', 'luecken', 'verantwortlichkeiten', 'automatisierung']
+
+/**
+ * Freitext-Eingabe für den Co-Pilot - ordnet die Frage einer oder mehreren der vier festen
+ * Prüfungen zu (Stichworterkennung, gleiches Prinzip wie `lib/ai/assistant.ts`), statt eine
+ * eigene, unvorhersehbare Analysekategorie zu erfinden. Passt kein Stichwort, laufen alle vier
+ * Prüfungen gemeinsam, damit jede Eingabe eine brauchbare Antwort bekommt.
+ */
+export function analyzeFreeText(template: ProcessTemplate, roles: Role[], question: string): Finding[] {
+  const matched = [...new Set(FREE_TEXT_ROUTES.filter((r) => r.keywords.test(question)).map((r) => r.scope))]
+  const scopes = matched.length > 0 ? matched : ALL_SCOPES
+  return scopes.flatMap((scope) => analyzeProcess(template, roles, scope))
+}
+
 export const SCOPE_LABEL: Record<AnalysisScope, string> = {
   verbessern: 'Prozess verbessern',
   luecken: 'Fehlende Schritte finden',

@@ -7,6 +7,7 @@ import { formatDuration } from '../lib/format'
 import { useViewport } from '../hooks/useViewport'
 import { quickAddAnchor, quickAddSides } from '../lib/quickAdd'
 import type { Side } from '../lib/quickAdd'
+import { exportTemplateAsImage, exportTemplateAsPdf } from '../lib/graphExport'
 import { Button } from './ui'
 
 type EdgeEnd = 'from' | 'to'
@@ -20,7 +21,12 @@ interface Props {
   onToggleNodeSelection?: (id: string) => void
   onSelectEdge?: (id: string | undefined) => void
   onMoveNode?: (id: string, position: { x: number; y: number }) => void
+  /** Feuert genau einmal beim Start eines Zieh-Vorgangs, nicht bei jedem Zwischenschritt - Grundlage für Rückgängig-Checkpoints. */
+  onDragStart?: () => void
   onRenameNode?: (id: string, name: string) => void
+  /** Feuert genau einmal beim Öffnen der Inline-Bearbeitung, nicht bei jedem Tastendruck. */
+  onStartEditNode?: () => void
+  onStartEditEdge?: () => void
   onQuickTypeChange?: (id: string, kind: NodeKind) => void
   onQuickInsert?: (fromNodeId: string, kind: NodeKind, side: Side) => void
   onConnect?: (from: string, to: string) => void
@@ -29,6 +35,7 @@ interface Props {
   onDropKind?: (kind: ProcessNode['kind'], position: { x: number; y: number }) => void
   onDeleteSelection?: () => void
   onAutoLayout?: () => void
+  canExport?: boolean
   /** Nur-Lesen-Modus mit Statusfarben für laufende Prozesse. */
   statusByNode?: Map<string, { status: StepStatus; overdue: boolean }>
   readOnly?: boolean
@@ -84,7 +91,10 @@ export function GraphCanvas({
   onToggleNodeSelection,
   onSelectEdge,
   onMoveNode,
+  onDragStart,
   onRenameNode,
+  onStartEditNode,
+  onStartEditEdge,
   onQuickTypeChange,
   onQuickInsert,
   onConnect,
@@ -93,6 +103,7 @@ export function GraphCanvas({
   onDropKind,
   onDeleteSelection,
   onAutoLayout,
+  canExport = true,
   statusByNode,
   readOnly = false,
 }: Props) {
@@ -107,6 +118,7 @@ export function GraphCanvas({
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null)
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null)
   const [quickAdd, setQuickAdd] = useState<QuickAddState | null>(null)
+  const [exporting, setExporting] = useState<'bild' | 'pdf' | null>(null)
 
   const worldToScreen = (x: number, y: number) => ({ x: x * viewport.zoom + viewport.x, y: y * viewport.zoom + viewport.y })
 
@@ -260,6 +272,7 @@ export function GraphCanvas({
       const n = template.nodes.find((x) => x.id === id)
       if (n) start[id] = { ...n.position }
     })
+    onDragStart?.()
     setDrag({ anchorId: node.id, groupIds, offsetX: world.x - node.position.x, offsetY: world.y - node.position.y, start })
   }
 
@@ -369,6 +382,7 @@ export function GraphCanvas({
                     }}
                     onDoubleClick={(event) => {
                       event.stopPropagation()
+                      onStartEditEdge?.()
                       setEditingEdgeId(edge.id)
                     }}
                   />
@@ -486,6 +500,7 @@ export function GraphCanvas({
               onPointerDown={(event) => startNodeDrag(node, event, event.shiftKey)}
               onStartEdit={() => {
                 if (readOnly) return
+                onStartEditNode?.()
                 setEditingNodeId(node.id)
                 setQuickAdd(null)
               }}
@@ -535,6 +550,47 @@ export function GraphCanvas({
           <Button variant="ghost" className="px-2.5 py-1.5 text-xs" onClick={onAutoLayout} title="Schritte automatisch anordnen">
             Anordnen
           </Button>
+        )}
+        {canExport && (
+          <>
+            <div className="mx-1 h-5 w-px bg-line" />
+            <Button
+              variant="ghost"
+              className="px-2.5 py-1.5 text-xs"
+              disabled={exporting !== null}
+              title="Als Bild (PNG) exportieren"
+              onClick={async () => {
+                setExporting('bild')
+                try {
+                  await exportTemplateAsImage(template, roles)
+                } catch (err) {
+                  alert(err instanceof Error ? err.message : 'Export fehlgeschlagen.')
+                } finally {
+                  setExporting(null)
+                }
+              }}
+            >
+              {exporting === 'bild' ? '…' : 'Als Bild'}
+            </Button>
+            <Button
+              variant="ghost"
+              className="px-2.5 py-1.5 text-xs"
+              disabled={exporting !== null}
+              title="Als PDF exportieren"
+              onClick={async () => {
+                setExporting('pdf')
+                try {
+                  await exportTemplateAsPdf(template, roles)
+                } catch (err) {
+                  alert(err instanceof Error ? err.message : 'Export fehlgeschlagen.')
+                } finally {
+                  setExporting(null)
+                }
+              }}
+            >
+              {exporting === 'pdf' ? '…' : 'Als PDF'}
+            </Button>
+          </>
         )}
       </div>
 
@@ -731,8 +787,8 @@ function NodeShape({
           ) : (
             <p
               className={clsx(
-                'truncate text-[13px] leading-tight font-semibold text-ink',
-                node.kind === 'entscheidung' && 'text-[12px] whitespace-normal',
+                'line-clamp-2 text-[13px] leading-tight font-semibold text-ink',
+                node.kind === 'entscheidung' && 'text-[12px]',
               )}
               title={node.name}
             >

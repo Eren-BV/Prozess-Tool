@@ -41,6 +41,7 @@ export const BASE_PERMISSIONS: Permissions = {
   modulAufgaben: true,
   modulChecklisten: false,
   modulRollenBenutzer: false,
+  modulStammdaten: false,
   projekteSichtbarkeit: 'zugewiesen',
   prozesseBearbeiten: false,
   prozesseStarten: false,
@@ -64,6 +65,7 @@ export const FULL_PERMISSIONS: Permissions = {
   modulAufgaben: true,
   modulChecklisten: true,
   modulRollenBenutzer: true,
+  modulStammdaten: true,
   projekteSichtbarkeit: 'alle',
   prozesseBearbeiten: true,
   prozesseStarten: true,
@@ -95,6 +97,7 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: 'modulAufgaben', label: 'Aufgaben', kind: 'bool' },
       { key: 'modulChecklisten', label: 'Checklisten', kind: 'bool' },
       { key: 'modulRollenBenutzer', label: 'Rollen & Benutzer', kind: 'bool' },
+      { key: 'modulStammdaten', label: 'Stammdaten', kind: 'bool' },
     ],
   },
   {
@@ -159,6 +162,7 @@ function mergeMostPermissive(list: Permissions[]): Permissions {
     modulAufgaben: acc.modulAufgaben || perm.modulAufgaben,
     modulChecklisten: acc.modulChecklisten || perm.modulChecklisten,
     modulRollenBenutzer: acc.modulRollenBenutzer || perm.modulRollenBenutzer,
+    modulStammdaten: acc.modulStammdaten || perm.modulStammdaten,
     projekteSichtbarkeit:
       sichtbarkeitProjektRank[perm.projekteSichtbarkeit] > sichtbarkeitProjektRank[acc.projekteSichtbarkeit]
         ? perm.projekteSichtbarkeit

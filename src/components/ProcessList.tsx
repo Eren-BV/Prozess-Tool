@@ -4,8 +4,8 @@ import type { ProcessTemplate } from '../types/process'
 import { useAppStore } from '../hooks/useAppStore'
 import { usePermissions } from '../hooks/usePermissions'
 import { formatRelative } from '../lib/format'
-import { downloadJson } from '../lib/exportData'
 import { acknowledgmentProgress } from '../lib/templateAudience'
+import { simulateTemplate, formatMinutes } from '../lib/simulation'
 import { STATUS_LABEL } from './ProcessEditor'
 import { AiCreateDialog } from './AiCreateDialog'
 import { CreateProjectDialog } from './CreateProjectDialog'
@@ -75,9 +75,6 @@ export function ProcessList({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {can.datenExportieren && (
-            <Button onClick={() => downloadJson('prozesse.json', store.data.templates)}>Exportieren</Button>
-          )}
           {can.prozesseBearbeiten && (
             <>
               <Button variant="primary" onClick={() => setAiOpen(true)}>
@@ -179,6 +176,8 @@ function TemplateCard({
     (i) => i.templateId === template.id && i.status === 'aktiv',
   ).length
   const ackProgress = acknowledgmentProgress(template, store.data.users)
+  const creator = template.createdByUserId ? store.data.users.find((u) => u.id === template.createdByUserId) : undefined
+  const duration = simulateTemplate(template, store.data.roles, store.data.users).totalMinutes
 
   return (
     <article className="group relative flex flex-col rounded-xl border border-line bg-surface p-4 transition hover:border-line-soft">
@@ -242,9 +241,10 @@ function TemplateCard({
         )}
       </div>
 
-      {template.description && (
-        <p className="mb-3 line-clamp-2 text-xs leading-relaxed text-ink-soft">{template.description}</p>
-      )}
+      <p className="mb-3 text-[11px] text-ink-faint">
+        {creator ? `Erstellt von ${creator.name}` : 'Erstellt von unbekannt'}
+        {duration > 0 && <> · Dauer ca. {formatMinutes(duration)}</>}
+      </p>
 
       <div className="mb-3 flex flex-wrap items-center gap-1.5">
         <Badge className={STATUS_STYLE[template.status]}>{STATUS_LABEL[template.status]}</Badge>

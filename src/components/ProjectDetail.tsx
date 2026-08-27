@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import type { ActivityVisibility, ExternalRoleLabel, ProjectActivityEntry } from '../types/process'
 import { useAppStore } from '../hooks/useAppStore'
@@ -15,11 +15,10 @@ import { RiskPanel } from './RiskPanel'
 import { DocumentEditorModal } from './documentEditors/DocumentEditorModal'
 import type { InstanceStatus } from '../types/process'
 import { ExternalPreview } from './ExternalPreview'
-import { ReportProblemDialog } from './ReportProblemDialog'
 import { MicButton } from './MicButton'
-import { Badge, Button, Card, EmptyState, Field, Input, RoleBadge, Select, Textarea } from './ui'
+import { Badge, Button, Card, EmptyState, Field, Input, ProgressBar, RoleBadge, Select, Textarea } from './ui'
 
-const INSTANCE_STATUS_LABEL: Record<InstanceStatus, string> = {
+export const INSTANCE_STATUS_LABEL: Record<InstanceStatus, string> = {
   geplant: 'Geplant',
   aktiv: 'Aktiv',
   pausiert: 'Pausiert',
@@ -45,7 +44,6 @@ export function ProjectDetail({
   const { can } = usePermissions()
   const project = store.data.projects.find((p) => p.id === projectId)
   const [tab, setTab] = useState<'phasen' | 'akte' | 'dokumente' | 'kosten' | 'extern'>('phasen')
-  const [reportingProblem, setReportingProblem] = useState(false)
 
   if (!project) {
     return (
@@ -82,11 +80,6 @@ export function ProjectDetail({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {can.modulAufgaben && (
-            <Button className="px-2.5 py-1.5 text-xs" onClick={() => setReportingProblem(true)}>
-              Problem melden
-            </Button>
-          )}
           {can.prozesseBearbeiten ? (
             <Select
               value={project.status}
@@ -100,6 +93,7 @@ export function ProjectDetail({
           ) : (
             <Badge className="bg-brand/15 text-brand">{INSTANCE_STATUS_LABEL[project.status]}</Badge>
           )}
+          {can.endgueltigLoeschen && <DeleteProjectControl projectId={project.id} instanceCount={instances.length} onDeleted={onBack} />}
         </div>
       </header>
 
@@ -131,17 +125,57 @@ export function ProjectDetail({
       {tab === 'dokumente' && <DocumentsTab projectId={projectId} canEdit={can.dateienAendern} canUpload={can.dateienHochladen} />}
       {tab === 'kosten' && <CostRiskTab project={project} instances={instances} canEdit={can.prozesseBearbeiten} />}
       {tab === 'extern' && <ExternalTab projectId={projectId} instances={instances} canEdit={can.benutzerverwaltung} />}
+    </div>
+  )
+}
 
-      {reportingProblem && (
-        <ReportProblemDialog
-          projectId={projectId}
-          onClose={() => setReportingProblem(false)}
-          onCreated={(instanceId) => {
-            setReportingProblem(false)
-            onOpenInstance(instanceId)
-          }}
-        />
-      )}
+/**
+ * `store.deleteProjectContainer` existierte bereits vollständig (löst verknüpfte Prozesse -
+ * bleiben als eigenständige, nur nicht mehr zugeordnete Instanzen erhalten, statt gelöscht zu
+ * werden - und entfernt nur das Bauvorhaben selbst), hatte aber keine einzige Aufrufstelle in
+ * der Oberfläche - genau wie `createProjectContainer` vor Paket 6e.
+ */
+function DeleteProjectControl({
+  projectId,
+  instanceCount,
+  onDeleted,
+}: {
+  projectId: string
+  instanceCount: number
+  onDeleted: () => void
+}) {
+  const store = useAppStore()
+  const [confirming, setConfirming] = useState(false)
+
+  if (!confirming) {
+    return (
+      <Button
+        variant="ghost"
+        className="px-2.5 py-1.5 text-xs text-ink-faint transition hover:text-red-600 dark:hover:text-red-400"
+        onClick={() => setConfirming(true)}
+      >
+        Löschen
+      </Button>
+    )
+  }
+  return (
+    <div className="flex items-center gap-1.5">
+      <span className="text-[11px] text-ink-soft">
+        {instanceCount > 0 ? `${instanceCount} Prozess(e) werden nur entkoppelt, nicht gelöscht.` : 'Wirklich löschen?'}
+      </span>
+      <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => setConfirming(false)}>
+        Nein
+      </Button>
+      <Button
+        variant="danger"
+        className="px-2 py-1 text-xs"
+        onClick={() => {
+          store.deleteProjectContainer(projectId)
+          onDeleted()
+        }}
+      >
+        Löschen
+      </Button>
     </div>
   )
 }
@@ -261,6 +295,8 @@ function PhasesTab({
 
   return (
     <div className="space-y-4">
+      <ProcessGroupOverview instances={instances} onOpenInstance={onOpenInstance} />
+
       {canEdit && linkable.length > 0 && (
         <Card>
           <h3 className="mb-2 text-sm font-semibold text-ink-soft">Bestehenden Prozess verknüpfen</h3>
@@ -384,6 +420,93 @@ function PhasesTab({
         </Card>
       )}
     </div>
+  )
+}
+
+/**
+ * "Big Picture" bei großen Projekten (Konzept "Prozessgruppen"): eine geordnete Leiste statt
+ * eines neuen Grafik-Elements - bewusst der erste, einfach gehaltene Schritt. Zugehörigkeit
+ * liest aus `instance.snapshot.processGroupId`, nicht der aktuell-live-Vorlage - eine laufende
+ * Instanz bleibt in ihrer ursprünglichen Gruppe, auch wenn sich die Vorlagenzuordnung später
+ * ändert (Konzept "Vorlage/Instanz strikt getrennt").
+ */
+function ProcessGroupOverview({
+  instances,
+  onOpenInstance,
+}: {
+  instances: ReturnType<typeof useAppStore>['data']['instances']
+  onOpenInstance: (id: string) => void
+}) {
+  const store = useAppStore()
+  const [openGroupId, setOpenGroupId] = useState<string | null>(null)
+  const groups = [...store.data.processGroups].sort((a, b) => a.order - b.order)
+  if (groups.length === 0) return null
+
+  const byGroup = (groupId: string) => instances.filter((i) => i.snapshot.processGroupId === groupId)
+  const withoutGroup = instances.filter((i) => !i.snapshot.processGroupId)
+  const openInstances = openGroupId === 'ohne' ? withoutGroup : openGroupId ? byGroup(openGroupId) : []
+
+  return (
+    <Card>
+      <h3 className="mb-2 text-sm font-semibold text-ink-soft">Prozessgruppen im Überblick</h3>
+      <div className="flex flex-wrap gap-2">
+        {groups.map((g) => {
+          const groupInstances = byGroup(g.id)
+          const done = groupInstances.filter((i) => i.status === 'abgeschlossen').length
+          return (
+            <button
+              key={g.id}
+              type="button"
+              onClick={() => setOpenGroupId((cur) => (cur === g.id ? null : g.id))}
+              className={clsx(
+                'min-w-[140px] rounded-lg border px-3 py-2 text-left transition',
+                openGroupId === g.id ? 'border-brand bg-brand/5' : 'border-line-soft hover:border-line',
+              )}
+            >
+              <p className="truncate text-xs font-medium">{g.name}</p>
+              <p className="mt-0.5 mb-1.5 text-[11px] text-ink-faint">
+                {groupInstances.length === 0 ? 'Keine Prozesse' : `${done}/${groupInstances.length} abgeschlossen`}
+              </p>
+              {groupInstances.length > 0 && <ProgressBar value={done / groupInstances.length} />}
+            </button>
+          )
+        })}
+        {withoutGroup.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setOpenGroupId((cur) => (cur === 'ohne' ? null : 'ohne'))}
+            className={clsx(
+              'min-w-[140px] rounded-lg border px-3 py-2 text-left transition',
+              openGroupId === 'ohne' ? 'border-brand bg-brand/5' : 'border-line-soft hover:border-line',
+            )}
+          >
+            <p className="truncate text-xs font-medium text-ink-faint">Ohne Gruppe</p>
+            <p className="mt-0.5 text-[11px] text-ink-faint">{withoutGroup.length} Prozess(e)</p>
+          </button>
+        )}
+      </div>
+
+      {openGroupId && (
+        <ul className="mt-3 space-y-1.5 border-t border-line-soft pt-3">
+          {openInstances.length === 0 ? (
+            <p className="text-xs text-ink-faint">Noch kein Prozess dieser Gruppe zugeordnet.</p>
+          ) : (
+            openInstances.map((i) => (
+              <li key={i.id}>
+                <button
+                  type="button"
+                  onClick={() => onOpenInstance(i.id)}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg bg-surface-2 px-3 py-2 text-left text-xs transition hover:bg-surface-3"
+                >
+                  <span className="truncate">{i.snapshot.name}</span>
+                  <Badge className="bg-surface-3 text-ink-faint">{INSTANCE_STATUS_LABEL[i.status]}</Badge>
+                </button>
+              </li>
+            ))
+          )}
+        </ul>
+      )}
+    </Card>
   )
 }
 
@@ -565,9 +688,17 @@ function DocumentsTab({
   const store = useAppStore()
   const project = store.data.projects.find((p) => p.id === projectId)
   const inputRef = useRef<HTMLInputElement>(null)
+  const folderInputRef = useRef<HTMLInputElement>(null)
   const [newDocBusy, setNewDocBusy] = useState(false)
+  const [newFolderBusy, setNewFolderBusy] = useState(false)
   const [compareFor, setCompareFor] = useState<string | null>(null)
   const [editingDocId, setEditingDocId] = useState<string | null>(null)
+
+  // webkitdirectory ist nicht Teil von Reacts InputHTMLAttributes-Typen - imperativ gesetzt,
+  // damit der native Ordner-Auswahl-Dialog statt der einzelnen Dateiauswahl öffnet.
+  useEffect(() => {
+    folderInputRef.current?.setAttribute('webkitdirectory', '')
+  }, [])
 
   if (!project) return null
   const documents = project.documents ?? []
@@ -578,11 +709,23 @@ function DocumentsTab({
       <Card>
         <fieldset disabled={!canEdit} className="disabled:opacity-70">
           <Field label="Ablage-Pfad" hint="Verweis/Erinnerung, keine echte Ordner-Überwachung.">
-            <Input
-              value={project.folderNote ?? ''}
-              onChange={(e) => store.updateProjectContainer(project.id, { folderNote: e.target.value || undefined })}
-              placeholder="z.B. Server\\Projekte\\2026\\Müller_Neubau"
-            />
+            <div className="flex gap-2">
+              <Input
+                value={project.folderNote ?? ''}
+                onChange={(e) => store.updateProjectContainer(project.id, { folderNote: e.target.value || undefined })}
+                placeholder="z.B. Server\\Projekte\\2026\\Müller_Neubau"
+              />
+              {canUpload && (
+                <Button
+                  className="shrink-0 px-3"
+                  title="Ordner auswählen und alle Dateien importieren"
+                  disabled={newFolderBusy}
+                  onClick={() => folderInputRef.current?.click()}
+                >
+                  {newFolderBusy ? '…' : '⋯'}
+                </Button>
+              )}
+            </div>
           </Field>
         </fieldset>
       </Card>
@@ -608,6 +751,36 @@ function DocumentsTab({
               }
               setNewDocBusy(false)
               e.target.value = ''
+            }}
+          />
+          {/* Einmaliger Import (Konzept "Ordner-Import"): liefert alle Dateien des gewählten Ordners
+              zurück, jede läuft über dieselbe Pipeline wie ein manueller Upload - landet in derselben
+              einen Dokumentenliste, kein separater "aus Ordner"-Status. Keine dauerhafte Überwachung -
+              erneut auslösen durch nochmaliges Klicken. */}
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={async (e) => {
+              if (!e.target.files || e.target.files.length === 0) return
+              setNewFolderBusy(true)
+              const skipped: string[] = []
+              let imported = 0
+              for (const file of [...e.target.files]) {
+                try {
+                  const att = await fileToAttachmentWithContent(file)
+                  store.addProjectDocument(projectId, file.webkitRelativePath || file.name, { ...att, uploadedAt: new Date().toISOString() }, 'intern')
+                  imported++
+                } catch {
+                  skipped.push(file.webkitRelativePath || file.name)
+                }
+              }
+              setNewFolderBusy(false)
+              e.target.value = ''
+              if (skipped.length > 0) {
+                alert(`${imported} von ${imported + skipped.length} Dateien importiert, ${skipped.length} übersprungen (zu groß): ${skipped.join(', ')}`)
+              }
             }}
           />
           <Button variant="primary" disabled={newDocBusy} onClick={() => inputRef.current?.click()}>

@@ -2,6 +2,7 @@ import { useAppStore } from '../hooks/useAppStore'
 import { usePermissions } from '../hooks/usePermissions'
 import { ACTION_KIND_LABEL, CONDITION_FIELD_LABEL, TRIGGER_LABEL } from '../lib/automation'
 import { PRIORITY_LABEL, PRIORITY_ORDER } from '../lib/priority'
+import { INSTANCE_STATUS_LABEL } from './ProjectDetail'
 import type {
   AutomationAction,
   AutomationActionKind,
@@ -9,12 +10,13 @@ import type {
   AutomationConditionField,
   AutomationRule,
   AutomationTriggerKind,
+  InstanceStatus,
 } from '../types/process'
 import { Button, Card, Input, Select } from './ui'
 
 const TRIGGER_ORDER: AutomationTriggerKind[] = ['schritt_abgeschlossen', 'schritt_ueberfaellig', 'prozess_gestartet']
-const CONDITION_FIELD_ORDER: AutomationConditionField[] = ['rolle', 'prioritaet', 'vorlage']
-const ACTION_KIND_ORDER: AutomationActionKind[] = ['benachrichtigen', 'prioritaet_setzen', 'aktivitaet_eintragen']
+const CONDITION_FIELD_ORDER: AutomationConditionField[] = ['rolle', 'prioritaet', 'vorlage', 'schritt']
+const ACTION_KIND_ORDER: AutomationActionKind[] = ['benachrichtigen', 'prioritaet_setzen', 'aktivitaet_eintragen', 'projekt_status_setzen']
 
 /**
  * Wenn-Dann-Regelwerk (Konzept "Wenn-Dann-Regelwerk"): frei kombinierbare Trigger, Bedingungen
@@ -57,7 +59,7 @@ export function AutomationRulesManager() {
   )
 }
 
-function AutomationRuleCard({ rule }: { rule: AutomationRule }) {
+export function AutomationRuleCard({ rule }: { rule: AutomationRule }) {
   const store = useAppStore()
 
   const updateCondition = (index: number, patch: Partial<AutomationCondition>) => {
@@ -67,7 +69,7 @@ function AutomationRuleCard({ rule }: { rule: AutomationRule }) {
   }
   const addCondition = () => {
     store.updateAutomationRule(rule.id, {
-      conditions: [...rule.conditions, { field: 'rolle', value: defaultConditionValue('rolle', store.data) }],
+      conditions: [...rule.conditions, { field: 'rolle', ...defaultConditionValue('rolle', store.data) }],
     })
   }
   const removeCondition = (index: number) => {
@@ -132,7 +134,7 @@ function AutomationRuleCard({ rule }: { rule: AutomationRule }) {
               value={condition.field}
               onChange={(e) => {
                 const field = e.target.value as AutomationConditionField
-                updateCondition(i, { field, value: defaultConditionValue(field, store.data) })
+                updateCondition(i, { field, ...defaultConditionValue(field, store.data) })
               }}
               className="w-44 shrink-0 py-1"
             >
@@ -140,7 +142,7 @@ function AutomationRuleCard({ rule }: { rule: AutomationRule }) {
                 <option key={f} value={f}>{CONDITION_FIELD_LABEL[f]}</option>
               ))}
             </Select>
-            <ConditionValueSelect condition={condition} onChange={(value) => updateCondition(i, { value })} />
+            <ConditionValueSelect condition={condition} onChange={(patch) => updateCondition(i, patch)} />
             <button type="button" onClick={() => removeCondition(i)} className="shrink-0 text-ink-faint transition hover:text-red-600 dark:hover:text-red-400">✕</button>
           </div>
         ))}
@@ -178,17 +180,25 @@ function AutomationRuleCard({ rule }: { rule: AutomationRule }) {
   )
 }
 
-function defaultConditionValue(field: AutomationConditionField, data: ReturnType<typeof useAppStore>['data']): string {
-  if (field === 'rolle') return data.roles[0]?.id ?? ''
-  if (field === 'prioritaet') return 'hoch'
-  return data.templates[0]?.id ?? ''
+function defaultConditionValue(
+  field: AutomationConditionField,
+  data: ReturnType<typeof useAppStore>['data'],
+): { value: string; templateId?: string } {
+  if (field === 'rolle') return { value: data.roles[0]?.id ?? '', templateId: undefined }
+  if (field === 'prioritaet') return { value: 'hoch', templateId: undefined }
+  if (field === 'schritt') {
+    const template = data.templates[0]
+    const node = template?.nodes.find((n) => n.kind !== 'start' && n.kind !== 'ende')
+    return { value: node?.id ?? '', templateId: node ? template?.id : undefined }
+  }
+  return { value: data.templates[0]?.id ?? '', templateId: undefined }
 }
 
-function ConditionValueSelect({ condition, onChange }: { condition: AutomationCondition; onChange: (value: string) => void }) {
+function ConditionValueSelect({ condition, onChange }: { condition: AutomationCondition; onChange: (patch: Partial<AutomationCondition>) => void }) {
   const store = useAppStore()
   if (condition.field === 'rolle') {
     return (
-      <Select value={condition.value} onChange={(e) => onChange(e.target.value)} className="flex-1 py-1">
+      <Select value={condition.value} onChange={(e) => onChange({ value: e.target.value })} className="flex-1 py-1">
         {store.data.roles.map((r) => (
           <option key={r.id} value={r.id}>{r.name}</option>
         ))}
@@ -197,15 +207,38 @@ function ConditionValueSelect({ condition, onChange }: { condition: AutomationCo
   }
   if (condition.field === 'prioritaet') {
     return (
-      <Select value={condition.value} onChange={(e) => onChange(e.target.value)} className="flex-1 py-1">
+      <Select value={condition.value} onChange={(e) => onChange({ value: e.target.value })} className="flex-1 py-1">
         {PRIORITY_ORDER.map((p) => (
           <option key={p} value={p}>{PRIORITY_LABEL[p]}</option>
         ))}
       </Select>
     )
   }
+  if (condition.field === 'schritt') {
+    const encoded = condition.templateId && condition.value ? `${condition.templateId}::${condition.value}` : ''
+    return (
+      <Select
+        value={encoded}
+        onChange={(e) => {
+          const [templateId, nodeId] = e.target.value.split('::')
+          onChange({ value: nodeId ?? '', templateId: templateId || undefined })
+        }}
+        className="flex-1 py-1"
+      >
+        {store.data.templates.map((t) => (
+          <optgroup key={t.id} label={t.name}>
+            {t.nodes
+              .filter((n) => n.kind !== 'start' && n.kind !== 'ende')
+              .map((n) => (
+                <option key={n.id} value={`${t.id}::${n.id}`}>{n.name}</option>
+              ))}
+          </optgroup>
+        ))}
+      </Select>
+    )
+  }
   return (
-    <Select value={condition.value} onChange={(e) => onChange(e.target.value)} className="flex-1 py-1">
+    <Select value={condition.value} onChange={(e) => onChange({ value: e.target.value })} className="flex-1 py-1">
       {store.data.templates.map((t) => (
         <option key={t.id} value={t.id}>{t.name}</option>
       ))}
@@ -234,6 +267,20 @@ function ActionFields({ action, onChange }: { action: AutomationAction; onChange
         <option value="">— Priorität wählen —</option>
         {PRIORITY_ORDER.map((p) => (
           <option key={p} value={p}>{PRIORITY_LABEL[p]}</option>
+        ))}
+      </Select>
+    )
+  }
+  if (action.kind === 'projekt_status_setzen') {
+    return (
+      <Select
+        value={action.projectStatus ?? ''}
+        onChange={(e) => onChange({ projectStatus: (e.target.value || undefined) as InstanceStatus | undefined })}
+        className="flex-1 py-1"
+      >
+        <option value="">— Status wählen —</option>
+        {(Object.keys(INSTANCE_STATUS_LABEL) as InstanceStatus[]).map((s) => (
+          <option key={s} value={s}>{INSTANCE_STATUS_LABEL[s]}</option>
         ))}
       </Select>
     )

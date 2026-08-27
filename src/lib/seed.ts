@@ -14,6 +14,7 @@ import type {
   ProcessTemplate,
   QualificationType,
   Role,
+  System,
   Team,
   User,
   UserQualification,
@@ -159,7 +160,9 @@ const ROLES: Role[] = [
   },
 ]
 
-const SYSTEMS = ['CRM', 'Outlook', 'ERP', 'Excel', 'DATEV', 'WhatsApp', 'Telefon', 'Baustellensoftware', 'BuildVision']
+const SYSTEMS: System[] = ['CRM', 'Outlook', 'ERP', 'Excel', 'DATEV', 'WhatsApp', 'Telefon', 'Baustellensoftware', 'BuildVision'].map(
+  (name, i) => ({ id: `system-seed-${i}`, name, kind: 'sonstiges' }),
+)
 
 /** Organisationsebene über die fachliche Rolle hinaus (Konzept "Teams/Abteilungen") - mit eigener Kapazitätssicht. */
 const TEAMS: Team[] = [
@@ -1000,5 +1003,7 @@ export function createSeedData(): AppData {
     escalationRules: ESCALATION_RULES,
     automationRules: AUTOMATION_RULES,
     adHocTasks: [],
+    processGroups: [],
+    projectTypes: [],
   }
 }

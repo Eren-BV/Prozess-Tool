@@ -30,7 +30,7 @@ export const NODE_KINDS: Record<NodeKind, NodeKindMeta> = {
     hint: 'Eine Person oder ein System führt eine konkrete Tätigkeit aus.',
     color: '#3b82f6',
     width: 210,
-    height: 82,
+    height: 96,
   },
   entscheidung: {
     kind: 'entscheidung',
@@ -38,7 +38,7 @@ export const NODE_KINDS: Record<NodeKind, NodeKindMeta> = {
     hint: 'Der Prozess teilt sich abhängig von einer Bedingung. Mehr als zwei Wege sind möglich.',
     color: '#f59e0b',
     width: 190,
-    height: 110,
+    height: 124,
   },
   dokument: {
     kind: 'dokument',
@@ -46,7 +46,7 @@ export const NODE_KINDS: Record<NodeKind, NodeKindMeta> = {
     hint: 'Ein Dokument wird erstellt, benötigt, geprüft oder übergeben.',
     color: '#a855f7',
     width: 190,
-    height: 82,
+    height: 96,
   },
   checkliste: {
     kind: 'checkliste',
@@ -54,7 +54,7 @@ export const NODE_KINDS: Record<NodeKind, NodeKindMeta> = {
     hint: 'Mehrere Punkte müssen abgehakt werden, bevor es weitergeht.',
     color: '#14b8a6',
     width: 200,
-    height: 82,
+    height: 96,
   },
   benachrichtigung: {
     kind: 'benachrichtigung',
@@ -62,7 +62,7 @@ export const NODE_KINDS: Record<NodeKind, NodeKindMeta> = {
     hint: 'Eine Rolle wird automatisch informiert. Läuft ohne Zutun durch.',
     color: '#ec4899',
     width: 190,
-    height: 70,
+    height: 84,
   },
   warten: {
     kind: 'warten',
@@ -70,7 +70,7 @@ export const NODE_KINDS: Record<NodeKind, NodeKindMeta> = {
     hint: 'Es geht erst nach einer Zeit oder einem externen Ereignis weiter.',
     color: '#64748b',
     width: 180,
-    height: 74,
+    height: 88,
   },
   ende: {
     kind: 'ende',

@@ -13,6 +13,7 @@ import type {
   ExternalPermissions,
   ExternalRoleLabel,
   EscalationRule,
+  InstanceStatus,
   Priority,
   Project,
   Risk,
@@ -22,12 +23,15 @@ import type {
   ProjectPhase,
   ActivityVisibility,
   ProcessEdge,
+  ProcessGroup,
   ProcessInstance,
   ImprovementSuggestion,
   ProcessNode,
   ProcessTemplate,
+  ProjectType,
   QualificationType,
   Role,
+  System,
   Team,
   TemplateVersionSnapshot,
   User,
@@ -78,16 +82,22 @@ import {
   mapEscalationRuleToDb,
   mapNotificationFromDb,
   mapNotificationToDb,
+  mapProcessGroupFromDb,
+  mapProcessGroupToDb,
   mapProcessInstanceFromDb,
   mapProcessInstanceToDb,
   mapProcessTemplateFromDb,
   mapProcessTemplateToDb,
   mapProjectFromDb,
   mapProjectToDb,
+  mapProjectTypeFromDb,
+  mapProjectTypeToDb,
   mapQualificationTypeFromDb,
   mapQualificationTypeToDb,
   mapRoleFromDb,
   mapRoleToDb,
+  mapSystemFromDb,
+  mapSystemToDb,
   mapTeamFromDb,
   mapTeamToDb,
   mapUserFromDb,
@@ -102,13 +112,16 @@ import type {
   EscalationRuleRow,
   NotificationRow,
   Organization,
+  ProcessGroupRow,
   ProcessInstanceRow,
   ProcessTemplateRow,
   ProfileRow,
   ProjectActivityRow,
+  ProjectTypeRow,
   QualificationTypeRow,
   ProjectRow,
   RoleRow,
+  SystemRow,
   TeamRow,
   UserRoleRow,
 } from '../lib/supabaseMappers'
@@ -171,10 +184,16 @@ async function syncUserRoles(userId: string, roleIds: string[]): Promise<void> {
 function runAutomationRules(
   automationRules: AutomationRule[],
   event: AutomationEvent,
-): { instance: ProcessInstance; notifications: AppNotification[]; activity: ProjectActivityEntry[] } {
+): {
+  instance: ProcessInstance
+  notifications: AppNotification[]
+  activity: ProjectActivityEntry[]
+  projectStatusUpdates: { projectId: string; status: InstanceStatus }[]
+} {
   let instance = event.instance
   const notifications: AppNotification[] = []
   const activity: ProjectActivityEntry[] = []
+  const projectStatusUpdates: { projectId: string; status: InstanceStatus }[] = []
   const now = new Date().toISOString()
 
   matchingRules(event, automationRules).forEach((rule) => {
@@ -212,10 +231,23 @@ function runAutomationRules(
           }),
         )
       }
+      if (action.kind === 'projekt_status_setzen' && action.projectStatus && instance.projectId) {
+        projectStatusUpdates.push({ projectId: instance.projectId, status: action.projectStatus })
+      }
     })
   })
 
-  return { instance, notifications, activity }
+  return { instance, notifications, activity, projectStatusUpdates }
+}
+
+/** Wendet gematchte `projekt_status_setzen`-Aktionen auf die Projektliste an - reine Funktion, damit sie an jeder `runAutomationRules`-Aufrufstelle gleich genutzt werden kann. */
+function applyProjectStatusUpdates(projects: Project[], updates: { projectId: string; status: InstanceStatus }[]): Project[] {
+  if (updates.length === 0) return projects
+  const now = new Date().toISOString()
+  return projects.map((p) => {
+    const update = updates.find((u) => u.projectId === p.id)
+    return update ? { ...p, status: update.status, updatedAt: now } : p
+  })
 }
 
 /**
@@ -280,8 +312,18 @@ export interface AppStore {
   updateRole: (id: string, patch: Partial<Role>) => Promise<void>
   deleteRole: (id: string) => Promise<void>
   addSystem: (name: string) => void
+  updateSystem: (id: string, patch: Partial<System>) => void
+  deleteSystem: (id: string) => void
   updateUser: (id: string, patch: Partial<User>) => Promise<void>
   deleteUser: (id: string) => Promise<void>
+
+  // Prozessgruppen, Projektarten (Konzept "Stammdaten")
+  addProcessGroup: (name: string) => void
+  updateProcessGroup: (id: string, patch: Partial<ProcessGroup>) => void
+  deleteProcessGroup: (id: string) => void
+  addProjectType: (name: string) => void
+  updateProjectType: (id: string, patch: Partial<ProjectType>) => void
+  deleteProjectType: (id: string) => void
 
   // Teams/Abteilungen (Konzept "Teams/Abteilungen")
   addTeam: (team: Omit<Team, 'id'>) => Promise<void>
@@ -298,6 +340,7 @@ export interface AppStore {
 
   // Kontakte
   addContact: (contact: Omit<Contact, 'id'>) => string
+  importContacts: (contacts: Omit<Contact, 'id'>[]) => void
   updateContact: (id: string, patch: Partial<Contact>) => void
   deleteContact: (id: string) => void
 
@@ -348,7 +391,7 @@ export interface AppStore {
   markAllNotificationsRead: () => void
 
   // Projektphasen & Projektakte (Konzept "Projektphasen/Meilensteine", "Projektakte")
-  createProjectContainer: (title: string, customerContactId?: string, folderNote?: string) => string
+  createProjectContainer: (title: string, customerContactId?: string, folderNote?: string, projectTypeId?: string) => string
   updateProjectContainer: (id: string, patch: Partial<Project>) => void
   deleteProjectContainer: (id: string) => void
 
@@ -469,6 +512,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       let finalInstances = instances
       const autoNotifications: AppNotification[] = []
       let autoActivity: ProjectActivityEntry[] = prev.activity
+      let autoProjects = prev.projects
       instances.forEach((instance) => {
         const before = prev.instances.find((i) => i.id === instance.id)
         if (!before) return
@@ -484,16 +528,28 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           finalInstances = finalInstances.map((i) => (i.id === instance.id ? result.instance : i))
           autoNotifications.push(...result.notifications)
           autoActivity = [...result.activity, ...autoActivity]
+          autoProjects = applyProjectStatusUpdates(autoProjects, result.projectStatusUpdates)
         })
       })
 
       finalInstances.forEach((instance, index) => {
         if (instance !== prev.instances[index]) schedulePersist('process_instances', instance.id, mapProcessInstanceToDb(instance))
       })
+      autoProjects.forEach((p, index) => {
+        if (p !== prev.projects[index]) schedulePersist('projects', p.id, mapProjectToDb(p))
+      })
 
       const allNotifications = [...notifications, ...autoNotifications]
-      if (allNotifications.length === 0 && finalInstances === instances) return { ...prev, instances: finalInstances }
-      return { ...prev, instances: finalInstances, notifications: [...allNotifications, ...prev.notifications], activity: autoActivity }
+      if (allNotifications.length === 0 && finalInstances === instances && autoProjects === prev.projects) {
+        return { ...prev, instances: finalInstances }
+      }
+      return {
+        ...prev,
+        instances: finalInstances,
+        notifications: [...allNotifications, ...prev.notifications],
+        activity: autoActivity,
+        projects: autoProjects,
+      }
     })
   }, [instancesLoaded, schedulePersist])
 
@@ -690,20 +746,34 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     let cancelled = false
 
     async function loadRules() {
-      const [{ data: escRows }, { data: autoRows }, { data: cmpRows }, { data: sysRows }, { data: qualRows }] = await Promise.all([
-        supabase.from('escalation_rules').select('*').eq('organization_id', organizationId),
-        supabase.from('automation_rules').select('*').eq('organization_id', organizationId),
-        supabase.from('document_comparisons').select('*').eq('organization_id', organizationId),
-        supabase.from('systems').select('*').eq('organization_id', organizationId),
-        supabase.from('qualification_types').select('*').eq('organization_id', organizationId),
-      ])
+      const [{ data: escRows }, { data: autoRows }, { data: cmpRows }, { data: sysRows }, { data: qualRows }, { data: pgRows }, { data: ptRows }] =
+        await Promise.all([
+          supabase.from('escalation_rules').select('*').eq('organization_id', organizationId),
+          supabase.from('automation_rules').select('*').eq('organization_id', organizationId),
+          supabase.from('document_comparisons').select('*').eq('organization_id', organizationId),
+          supabase.from('systems').select('*').eq('organization_id', organizationId),
+          supabase.from('qualification_types').select('*').eq('organization_id', organizationId),
+          supabase.from('process_groups').select('*').eq('organization_id', organizationId),
+          supabase.from('project_types').select('*').eq('organization_id', organizationId),
+        ])
       if (cancelled) return
       const escalationRules = ((escRows ?? []) as EscalationRuleRow[]).map(mapEscalationRuleFromDb)
       const automationRules = ((autoRows ?? []) as AutomationRuleRow[]).map(mapAutomationRuleFromDb)
       const documentComparisons = ((cmpRows ?? []) as DocumentComparisonRow[]).map(mapDocumentComparisonFromDb)
-      const systems = ((sysRows ?? []) as { name: string }[]).map((r) => r.name).sort()
+      const systems = ((sysRows ?? []) as SystemRow[]).map(mapSystemFromDb).sort((a, b) => a.name.localeCompare(b.name))
       const qualificationTypes = ((qualRows ?? []) as QualificationTypeRow[]).map(mapQualificationTypeFromDb)
-      setData((prev) => ({ ...prev, escalationRules, automationRules, documentComparisons, systems, qualificationTypes }))
+      const processGroups = ((pgRows ?? []) as ProcessGroupRow[]).map(mapProcessGroupFromDb).sort((a, b) => a.order - b.order)
+      const projectTypes = ((ptRows ?? []) as ProjectTypeRow[]).map(mapProjectTypeFromDb)
+      setData((prev) => ({
+        ...prev,
+        escalationRules,
+        automationRules,
+        documentComparisons,
+        systems,
+        qualificationTypes,
+        processGroups,
+        projectTypes,
+      }))
       setRulesLoaded(true)
     }
 
@@ -730,6 +800,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'qualification_types', filter: `organization_id=eq.${organizationId}` },
+        loadRules,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'process_groups', filter: `organization_id=eq.${organizationId}` },
+        loadRules,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'project_types', filter: `organization_id=eq.${organizationId}` },
         loadRules,
       )
       .subscribe()
@@ -909,11 +989,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const auto = event ? runAutomationRules(prev.automationRules, event) : undefined
         const finalInstance = auto?.instance ?? result.instance
         schedulePersist('process_instances', instanceId, mapProcessInstanceToDb(finalInstance))
+        const nextProjects = applyProjectStatusUpdates(prev.projects, auto?.projectStatusUpdates ?? [])
+        nextProjects.forEach((p, i) => {
+          if (p !== prev.projects[i]) schedulePersist('projects', p.id, mapProjectToDb(p))
+        })
         return {
           ...prev,
           instances: prev.instances.map((i) => (i.id === instanceId ? finalInstance : i)),
           notifications: pushNotifications(prev, [...result.notifications, ...(auto?.notifications ?? [])]),
           activity: [...(auto?.activity ?? []), ...appendActivity(prev, result.instance, activity?.(result.instance))],
+          projects: nextProjects,
         }
       })
     }
@@ -967,6 +1052,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             },
           ],
           edges: [],
+          createdByUserId: data.currentUserId,
           createdAt: now,
           updatedAt: now,
         }
@@ -1299,15 +1385,95 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
       addSystem(name) {
         const clean = name.trim()
-        if (!clean || data.systems.includes(clean)) return
-        setData((prev) => (prev.systems.includes(clean) ? prev : { ...prev, systems: [...prev.systems, clean].sort() }))
+        if (!clean || data.systems.some((s) => s.name === clean)) return
+        const system: System = { id: crypto.randomUUID(), name: clean, kind: 'sonstiges' }
+        setData((prev) =>
+          prev.systems.some((s) => s.name === clean)
+            ? prev
+            : { ...prev, systems: [...prev.systems, system].sort((a, b) => a.name.localeCompare(b.name)) },
+        )
         supabase
           .from('systems')
-          .insert({ name: clean, organization_id: organizationId })
+          .insert(mapSystemToDb(system, organizationId))
           .then(({ error }) => {
             // 23505 = unique_violation (organization_id, name) - zwei Tabs legen dasselbe
             // System gleichzeitig an, kein echter Fehler, das Ergebnis ist ohnehin dasselbe.
             if (error && error.code !== '23505') console.error('System anlegen fehlgeschlagen:', error.message)
+          })
+      },
+
+      updateSystem(id, patch) {
+        setData((prev) => ({ ...prev, systems: prev.systems.map((s) => (s.id === id ? { ...s, ...patch } : s)) }))
+        schedulePersist('systems', id, mapSystemToDb(patch))
+      },
+
+      deleteSystem(id) {
+        setData((prev) => ({ ...prev, systems: prev.systems.filter((s) => s.id !== id) }))
+        supabase
+          .from('systems')
+          .delete()
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('System löschen fehlgeschlagen:', error.message)
+          })
+      },
+
+      addProcessGroup(name) {
+        const clean = name.trim()
+        if (!clean || data.processGroups.some((g) => g.name === clean)) return
+        const order = Math.max(0, ...data.processGroups.map((g) => g.order)) + 1
+        const group: ProcessGroup = { id: crypto.randomUUID(), name: clean, order }
+        setData((prev) => (prev.processGroups.some((g) => g.name === clean) ? prev : { ...prev, processGroups: [...prev.processGroups, group] }))
+        supabase
+          .from('process_groups')
+          .insert(mapProcessGroupToDb(group, organizationId))
+          .then(({ error }) => {
+            if (error && error.code !== '23505') console.error('Prozessgruppe anlegen fehlgeschlagen:', error.message)
+          })
+      },
+
+      updateProcessGroup(id, patch) {
+        setData((prev) => ({ ...prev, processGroups: prev.processGroups.map((g) => (g.id === id ? { ...g, ...patch } : g)) }))
+        schedulePersist('process_groups', id, mapProcessGroupToDb(patch))
+      },
+
+      deleteProcessGroup(id) {
+        setData((prev) => ({ ...prev, processGroups: prev.processGroups.filter((g) => g.id !== id) }))
+        supabase
+          .from('process_groups')
+          .delete()
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Prozessgruppe löschen fehlgeschlagen:', error.message)
+          })
+      },
+
+      addProjectType(name) {
+        const clean = name.trim()
+        if (!clean || data.projectTypes.some((t) => t.name === clean)) return
+        const type: ProjectType = { id: crypto.randomUUID(), name: clean, defaultPhases: [], defaultTemplateIds: [], defaultProcessGroupIds: [] }
+        setData((prev) => (prev.projectTypes.some((t) => t.name === clean) ? prev : { ...prev, projectTypes: [...prev.projectTypes, type] }))
+        supabase
+          .from('project_types')
+          .insert(mapProjectTypeToDb(type, organizationId))
+          .then(({ error }) => {
+            if (error && error.code !== '23505') console.error('Projektart anlegen fehlgeschlagen:', error.message)
+          })
+      },
+
+      updateProjectType(id, patch) {
+        setData((prev) => ({ ...prev, projectTypes: prev.projectTypes.map((t) => (t.id === id ? { ...t, ...patch } : t)) }))
+        schedulePersist('project_types', id, mapProjectTypeToDb(patch))
+      },
+
+      deleteProjectType(id) {
+        setData((prev) => ({ ...prev, projectTypes: prev.projectTypes.filter((t) => t.id !== id) }))
+        supabase
+          .from('project_types')
+          .delete()
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('Projektart löschen fehlgeschlagen:', error.message)
           })
       },
 
@@ -1434,6 +1600,18 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         return id
       },
 
+      importContacts(contacts) {
+        if (contacts.length === 0) return
+        const withIds: Contact[] = contacts.map((c) => ({ ...c, id: crypto.randomUUID() }))
+        setData((prev) => ({ ...prev, contacts: [...prev.contacts, ...withIds] }))
+        supabase
+          .from('contacts')
+          .insert(withIds.map((c) => mapContactToDb(c, organizationId)))
+          .then(({ error }) => {
+            if (error) console.error('Adressen importieren fehlgeschlagen:', error.message)
+          })
+      },
+
       updateContact(id, patch) {
         setData((prev) => ({ ...prev, contacts: prev.contacts.map((c) => (c.id === id ? { ...c, ...patch } : c)) }))
         schedulePersist('contacts', id, mapContactToDb(patch))
@@ -1536,12 +1714,19 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const auto =
           instance.status === 'aktiv' ? runAutomationRules(data.automationRules, { kind: 'prozess_gestartet', instance }) : undefined
         const finalInstance = auto?.instance ?? instance
-        setData((prev) => ({
-          ...prev,
-          instances: [finalInstance, ...prev.instances],
-          notifications: pushNotifications(prev, [...notifications, ...(auto?.notifications ?? [])]),
-          activity: [...(auto?.activity ?? []), ...prev.activity],
-        }))
+        setData((prev) => {
+          const nextProjects = applyProjectStatusUpdates(prev.projects, auto?.projectStatusUpdates ?? [])
+          nextProjects.forEach((p, i) => {
+            if (p !== prev.projects[i]) schedulePersist('projects', p.id, mapProjectToDb(p))
+          })
+          return {
+            ...prev,
+            instances: [finalInstance, ...prev.instances],
+            notifications: pushNotifications(prev, [...notifications, ...(auto?.notifications ?? [])]),
+            activity: [...(auto?.activity ?? []), ...prev.activity],
+            projects: nextProjects,
+          }
+        })
         supabase
           .from('process_instances')
           .insert(mapProcessInstanceToDb(finalInstance, organizationId))
@@ -1653,19 +1838,26 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const photoAttachment = input.photo ? await fileToAttachment(input.photo) : undefined
         const auto = runAutomationRules(data.automationRules, { kind: 'prozess_gestartet', instance })
 
-        setData((prev) => ({
-          ...prev,
-          instances: [auto.instance, ...prev.instances],
-          notifications: pushNotifications(prev, [...notifications, ...auto.notifications]),
-          activity: [
-            ...auto.activity,
-            buildActivityEntry(projectId, 'mangel_gemeldet', input.description, {
-              userId: prev.currentUserId,
-              instanceId: instance.id,
-            }),
-            ...prev.activity,
-          ],
-        }))
+        setData((prev) => {
+          const nextProjects = applyProjectStatusUpdates(prev.projects, auto.projectStatusUpdates)
+          nextProjects.forEach((p, i) => {
+            if (p !== prev.projects[i]) schedulePersist('projects', p.id, mapProjectToDb(p))
+          })
+          return {
+            ...prev,
+            instances: [auto.instance, ...prev.instances],
+            notifications: pushNotifications(prev, [...notifications, ...auto.notifications]),
+            activity: [
+              ...auto.activity,
+              buildActivityEntry(projectId, 'mangel_gemeldet', input.description, {
+                userId: prev.currentUserId,
+                instanceId: instance.id,
+              }),
+              ...prev.activity,
+            ],
+            projects: nextProjects,
+          }
+        })
 
         if (photoAttachment) {
           const uploaded = { ...photoAttachment, uploadedAt: new Date().toISOString() }
@@ -1815,26 +2007,65 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         setData((prev) => ({ ...prev, notifications: prev.notifications.map((n) => ({ ...n, read: true })) }))
       },
 
-      createProjectContainer(title, customerContactId, folderNote) {
+      createProjectContainer(title, customerContactId, folderNote, projectTypeId) {
         const id = crypto.randomUUID()
         const now = new Date().toISOString()
-        const project: Project = {
+        const projectType = projectTypeId ? data.projectTypes.find((t) => t.id === projectTypeId) : undefined
+
+        // Standard-Phasen der Projektart übernehmen - mit frisch erzeugten IDs (wie
+        // duplicateTemplates ID-Umschreibung), nie die Projektart-internen Platzhalter wiederverwenden.
+        const phases: ProjectPhase[] = (projectType?.defaultPhases ?? [])
+          .map((p) => ({ id: crypto.randomUUID(), name: p.name, order: p.order }))
+          .sort((a, b) => a.order - b.order)
+
+        let project: Project = {
           id,
           title,
           status: 'aktiv',
           customerContactId,
           folderNote,
-          phases: [],
+          projectTypeId,
+          phases,
           files: [],
           documents: [],
           externalGrants: [],
           createdAt: now,
           updatedAt: now,
         }
+
+        // Automatisch zu startende Vorlagen: einzeln gelistete + alle aktiven Vorlagen der
+        // gelisteten Prozessgruppen, dedupliziert. Phase bleibt bewusst unzugeordnet - landet in
+        // der bestehenden "Noch keiner Phase zugeordnet"-Ansicht, kein aufgesetztes Zuordnungs-Raten.
+        const groupTemplateIds = (projectType?.defaultProcessGroupIds ?? []).flatMap((gid) =>
+          data.templates.filter((t) => t.processGroupId === gid && t.status === 'aktiv').map((t) => t.id),
+        )
+        const templateIdsToStart = [...new Set([...(projectType?.defaultTemplateIds ?? []), ...groupTemplateIds])]
+
+        const startedInstances: ProcessInstance[] = []
+        let allNotifications: AppNotification[] = []
+        let allActivity: ProjectActivityEntry[] = []
+        templateIdsToStart.forEach((templateId) => {
+          const template = data.templates.find((t) => t.id === templateId && t.status === 'aktiv')
+          if (!template) return
+          const { instance: created, notifications } = createInstance(template, { title: template.name }, data.roles, true)
+          const instance = { ...created, projectId: id }
+          const auto = runAutomationRules(data.automationRules, { kind: 'prozess_gestartet', instance })
+          startedInstances.push(auto.instance)
+          allNotifications = [...allNotifications, ...notifications, ...auto.notifications]
+          allActivity = [...auto.activity, ...allActivity]
+          project = applyProjectStatusUpdates([project], auto.projectStatusUpdates)[0]
+        })
+
         setData((prev) => ({
           ...prev,
           projects: [project, ...prev.projects],
-          activity: [buildActivityEntry(id, 'projekt_angelegt', `Projekt „${title}" angelegt`, { userId: prev.currentUserId }), ...prev.activity],
+          instances: [...startedInstances, ...prev.instances],
+          notifications: pushNotifications(prev, allNotifications),
+          activity: [
+            ...allActivity,
+            buildActivityEntry(id, 'projekt_angelegt', `Projekt „${title}" angelegt`, { userId: prev.currentUserId }),
+            ...prev.activity,
+          ],
         }))
         supabase
           .from('projects')
@@ -1842,6 +2073,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           .then(({ error }) => {
             if (error) console.error('Projekt anlegen fehlgeschlagen:', error.message)
           })
+        if (startedInstances.length > 0) {
+          supabase
+            .from('process_instances')
+            .insert(startedInstances.map((i) => mapProcessInstanceToDb(i, organizationId)))
+            .then(({ error }) => {
+              if (error) console.error('Automatisch gestartete Prozesse anlegen fehlgeschlagen:', error.message)
+            })
+        }
         return id
       },
 

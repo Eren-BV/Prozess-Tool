@@ -1,4 +1,4 @@
-import type { ChecklistItem, ChecklistTemplate, ProcessEdge, ProcessNode, ProcessTemplate, Role } from '../../types/process'
+import type { ChecklistItem, ChecklistTemplate, ProcessEdge, ProcessGroup, ProcessNode, ProcessTemplate, Role, System } from '../../types/process'
 import { createId } from '../id'
 import { autoLayout } from '../layout'
 import { ROLE_HINTS, STEP_PATTERNS, SYSTEM_HINTS } from './knowledge'
@@ -29,13 +29,16 @@ import { ROLE_HINTS, STEP_PATTERNS, SYSTEM_HINTS } from './knowledge'
 export interface GeneratedProcess {
   name: string
   category: string
-  description: string
+  /** Roher Prompt-Text, gehört auf `ProcessTemplate.sourcePrompt` - keine echte Kurzbeschreibung. */
+  sourcePrompt: string
   nodes: ProcessNode[]
   edges: ProcessEdge[]
   /** Was der Assistent aus dem Text gelesen hat - wird dem Nutzer transparent gezeigt. */
   notes: string[]
   /** Gesetzt, wenn bereits ein Prozess mit demselben Namen in der Bibliothek existiert. */
   similarTemplateId?: string
+  /** Wie detectSystem per Namensabgleich gegen hinterlegte Prozessgruppen ermittelt - bewusst ohne hartkodierten Fallback (keine allgemeingültige Standard-Gliederung). */
+  processGroupId?: string
 }
 
 export interface AiLibrary {
@@ -54,7 +57,13 @@ export interface Clause {
   branch?: 'ja' | 'nein'
 }
 
-export function generateProcess(prompt: string, roles: Role[], library: AiLibrary = { templates: [], checklistTemplates: [] }): GeneratedProcess {
+export function generateProcess(
+  prompt: string,
+  roles: Role[],
+  library: AiLibrary = { templates: [], checklistTemplates: [] },
+  systems: System[] = [],
+  processGroups: ProcessGroup[] = [],
+): GeneratedProcess {
   const notes: string[] = []
   const clauses = splitIntoClauses(prompt)
   const topic = deriveTopic(prompt)
@@ -96,7 +105,7 @@ export function generateProcess(prompt: string, roles: Role[], library: AiLibrar
       continue
     }
 
-    const node = buildStep(clause.text, roleId, notes, topic, library.checklistTemplates)
+    const node = buildStep(clause.text, roleId, notes, topic, library.checklistTemplates, systems)
     if (!node) continue
     nodes.push(node)
 
@@ -175,12 +184,22 @@ export function generateProcess(prompt: string, roles: Role[], library: AiLibrar
   return {
     name: draft.name,
     category: draft.category,
-    description: prompt.trim().slice(0, 300),
+    sourcePrompt: prompt.trim().slice(0, 300),
     nodes: autoLayout(draft),
     edges,
     notes,
     similarTemplateId: similar?.id,
+    processGroupId: detectProcessGroup(prompt, draft.category, processGroups),
   }
+}
+
+/**
+ * Wie detectSystem: nur hinterlegte Prozessgruppen, kein hartkodierter Fallback - anders als
+ * Systeme gibt es keine allgemeingültige Standard-Gliederung, die für jeden Betrieb passt.
+ */
+function detectProcessGroup(prompt: string, category: string, processGroups: ProcessGroup[]): string | undefined {
+  const haystack = `${prompt} ${category}`.toLowerCase()
+  return processGroups.find((g) => haystack.includes(g.name.toLowerCase()))?.id
 }
 
 /** Ground Truth statt Dublette (Konzept "Vorlagenbibliothek als KI-Ground-Truth"). */
@@ -273,6 +292,7 @@ function buildStep(
   notes: string[],
   topic: string,
   checklistTemplates: ChecklistTemplate[],
+  systems: System[],
 ) {
   // Erst der Satz allein, dann mit vorangestelltem Thema - so wird auch "wird vom
   // Innendienst geprüft" als "Anfrage prüfen" erkannt.
@@ -283,7 +303,7 @@ function buildStep(
   if (!name) return undefined
 
   const detectedRole = detectRole(text) ?? pattern?.role
-  const detectedSystem = detectSystem(text) ?? pattern?.system
+  const detectedSystem = detectSystem(text, systems) ?? (systems.length === 0 ? pattern?.system : undefined)
 
   // Bibliotheks-Checkliste geht vor generischem Muster - dieselbe zentrale Checkliste
   // taucht dann nicht in zehn Prozessen als zehn eigene Kopien auf (Konzept §7/§17).
@@ -357,7 +377,15 @@ function detectRole(text: string): string | undefined {
   return ROLE_HINTS.find(([re]) => re.test(text))?.[1]
 }
 
-function detectSystem(text: string): string | undefined {
+/**
+ * Bezieht sich zuerst auf die von der Organisation selbst hinterlegten Systeme
+ * (Systeme-Verwaltung) - nur wenn dort noch gar keine existieren, greifen die
+ * hartkodierten `SYSTEM_HINTS` als Starthilfe für eine frische Organisation.
+ */
+function detectSystem(text: string, systems: System[]): string | undefined {
+  if (systems.length > 0) {
+    return systems.find((s) => text.toLowerCase().includes(s.name.toLowerCase()))?.name
+  }
   return SYSTEM_HINTS.find(([re]) => re.test(text))?.[1]
 }
 

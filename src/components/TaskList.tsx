@@ -248,9 +248,9 @@ export function TaskList({ onOpenInstance }: { onOpenInstance: (id: string) => v
                 {showCompletedAdHoc ? 'Erledigte ausblenden' : `Erledigte anzeigen (${completedAdHocTasks.length})`}
               </button>
             )}
-            <button type="button" onClick={() => setAdHocDialog('new')} className="text-xs text-brand hover:underline">
+            <Button variant="primary" onClick={() => setAdHocDialog('new')}>
               + Aufgabe
-            </button>
+            </Button>
           </div>
         </div>
         {adHocTasks.length === 0 ? (

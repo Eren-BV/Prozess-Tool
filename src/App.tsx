@@ -22,6 +22,9 @@ import { AnalyticsPage } from './components/AnalyticsPage'
 import { AssistantPage } from './components/AssistantPage'
 import { NotificationCenter, ThemeToggle } from './components/NotificationCenter'
 import { CreateProjectDialog } from './components/CreateProjectDialog'
+import { StammdatenPage } from './components/StammdatenPage'
+import type { StammdatenTab } from './components/StammdatenPage'
+import { ReportProblemLauncher } from './components/ReportProblemLauncher'
 
 /**
  * Ansichtszustand statt Router: die Demo läuft als eingebettete Anwendung auf der
@@ -40,8 +43,20 @@ type View =
   | { kind: 'rollen' }
   | { kind: 'auswertungen' }
   | { kind: 'assistent' }
+  | { kind: 'stammdaten'; tab: StammdatenTab }
 
-type NavKey = 'uebersicht' | 'prozesse' | 'projekte' | 'aufgaben' | 'checklisten' | 'kontakte' | 'rollen' | 'auswertungen' | 'assistent'
+type NavKey =
+  | 'uebersicht'
+  | 'prozesse'
+  | 'projekte'
+  | 'aufgaben'
+  | 'checklisten'
+  | 'kontakte'
+  | 'rollen'
+  | 'auswertungen'
+  | 'assistent'
+  | 'stammdaten'
+  | 'problem-melden'
 
 const NAV: { key: NavKey; label: string; icon: string; can: (p: Permissions) => boolean }[] = [
   { key: 'uebersicht', label: 'Übersicht', icon: 'M4 12l8-8 8 8M6 10v9h5v-5h2v5h5v-9', can: (p) => p.modulUebersicht },
@@ -72,6 +87,12 @@ const NAV: { key: NavKey; label: string; icon: string; can: (p: Permissions) => 
     can: (p) => p.modulRollenBenutzer,
   },
   {
+    key: 'stammdaten',
+    label: 'Stammdaten',
+    icon: 'M12 2 2 7l10 5 10-5-10-5ZM2 17l10 5 10-5M2 12l10 5 10-5',
+    can: (p) => p.modulStammdaten,
+  },
+  {
     key: 'auswertungen',
     label: 'Auswertungen',
     icon: 'M3 3v18h18M7 15l4-5 3 3 5-7',
@@ -83,6 +104,19 @@ const NAV: { key: NavKey; label: string; icon: string; can: (p: Permissions) => 
     icon: 'M12 2a5 5 0 0 0-5 5v2a5 5 0 0 0 10 0V7a5 5 0 0 0-5-5ZM7 20a5 5 0 0 1 5-5 5 5 0 0 1 5 5',
     can: (p) => p.auswertungenSehen,
   },
+  {
+    key: 'problem-melden',
+    label: 'Problem melden',
+    icon: 'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0ZM12 9v4M12 17h.01',
+    can: (p) => p.modulAufgaben,
+  },
+]
+
+const STAMMDATEN_FLYOUT_ITEMS: { tab: StammdatenTab; label: string }[] = [
+  { tab: 'prozessgruppen', label: 'Prozessgruppen' },
+  { tab: 'projektarten', label: 'Projektarten' },
+  { tab: 'projektstatus', label: 'Projektstatus-Regeln' },
+  { tab: 'systeme', label: 'Systeme' },
 ]
 
 export default function App() {
@@ -100,6 +134,8 @@ function Shell() {
   const { can } = usePermissions()
   const [view, setView] = useState<View>({ kind: 'uebersicht' })
   const [startTemplateId, setStartTemplateId] = useState<string | null>(null)
+  const [stammdatenMenuOpen, setStammdatenMenuOpen] = useState(false)
+  const [reportingProblem, setReportingProblem] = useState(false)
 
   const visibleNav = useMemo(() => NAV.filter((item) => item.can(can)), [can])
 
@@ -150,12 +186,23 @@ function Shell() {
           {visibleNav.map((item) => {
             const badge = item.key === 'aufgaben' ? counts.open : item.key === 'projekte' ? counts.running : 0
             const alert = item.key === 'aufgaben' && counts.overdue > 0
+            const isStammdaten = item.key === 'stammdaten'
 
             return (
               <li key={item.key}>
                 <button
                   type="button"
-                  onClick={() => setView({ kind: item.key } as View)}
+                  onClick={() => {
+                    if (item.key === 'stammdaten') {
+                      setStammdatenMenuOpen((v) => !v)
+                      return
+                    }
+                    if (item.key === 'problem-melden') {
+                      setReportingProblem(true)
+                      return
+                    }
+                    setView({ kind: item.key } as View)
+                  }}
                   className={clsx(
                     'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition',
                     activeNav === item.key
@@ -177,6 +224,21 @@ function Shell() {
                     <path d={item.icon} />
                   </svg>
                   <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
+                  {isStammdaten && (
+                    <svg
+                      width="13"
+                      height="13"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className={clsx('shrink-0 transition-transform', stammdatenMenuOpen && 'rotate-180')}
+                    >
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  )}
                   {badge > 0 && (
                     <span
                       className={clsx(
@@ -188,6 +250,27 @@ function Shell() {
                     </span>
                   )}
                 </button>
+
+                {isStammdaten && stammdatenMenuOpen && (
+                  <ul className="mt-0.5 ml-3.5 space-y-0.5 border-l border-line-soft pl-3.5">
+                    {STAMMDATEN_FLYOUT_ITEMS.map((entry) => (
+                      <li key={entry.tab}>
+                        <button
+                          type="button"
+                          onClick={() => setView({ kind: 'stammdaten', tab: entry.tab })}
+                          className={clsx(
+                            'block w-full rounded-lg px-2.5 py-1.5 text-left text-xs transition',
+                            view.kind === 'stammdaten' && view.tab === entry.tab
+                              ? 'bg-surface-3 font-medium text-ink'
+                              : 'text-ink-faint hover:bg-surface-2 hover:text-ink',
+                          )}
+                        >
+                          {entry.label}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </li>
             )
           })}
@@ -286,6 +369,10 @@ function Shell() {
           {view.kind === 'auswertungen' && <AnalyticsPage onOpenPeople={() => setView({ kind: 'rollen' })} />}
 
           {view.kind === 'assistent' && <AssistantPage />}
+
+          {view.kind === 'stammdaten' && (
+            <StammdatenPage tab={view.tab} onTabChange={(tab) => setView({ kind: 'stammdaten', tab })} />
+          )}
         </main>
       </div>
 
@@ -295,6 +382,16 @@ function Shell() {
           onClose={() => setStartTemplateId(null)}
           onCreated={(instanceId) => {
             setStartTemplateId(null)
+            setView({ kind: 'instanz', instanceId })
+          }}
+        />
+      )}
+
+      {reportingProblem && (
+        <ReportProblemLauncher
+          onClose={() => setReportingProblem(false)}
+          onCreated={(instanceId) => {
+            setReportingProblem(false)
             setView({ kind: 'instanz', instanceId })
           }}
         />

@@ -25,11 +25,17 @@ type AuthState =
   | { status: 'provisioning' }
   | { status: 'error'; message: string }
   | { status: 'ready'; userId: string; organization: { id: string; name: string; joinCode: string } }
+  // Session stammt aus einem Passwort-Zurücksetzen-Link (Supabase-Ereignis PASSWORD_RECOVERY) -
+  // bewusst kein normales Provisionieren/Laden der Organisation, solange kein neues Passwort
+  // gesetzt wurde (Konzept "Passwort vergessen").
+  | { status: 'password-recovery'; userId: string }
 
 type AuthContextValue = AuthState & {
   signIn: (email: string, password: string) => Promise<{ error?: string }>
   signUpCreateOrganization: (email: string, password: string, name: string, orgName: string) => Promise<{ error?: string }>
   signUpJoinOrganization: (email: string, password: string, name: string, joinCode: string) => Promise<{ error?: string }>
+  requestPasswordReset: (email: string) => Promise<{ error?: string }>
+  updatePassword: (newPassword: string) => Promise<{ error?: string }>
   signOut: () => Promise<void>
 }
 
@@ -101,22 +107,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     stateRef.current = state
   }, [state])
+  // Sperre statt einer reinen Statusprüfung: `getSession()` (unten) und `onAuthStateChange`s
+  // erstes Ereignis (u.a. INITIAL_SESSION) laufen beim Laden nebenläufig und liefern bei einem
+  // frisch aus einem Zurücksetzen-Link erzeugten Login-Fenster denselben, technisch gültigen
+  // Recovery-Nutzer - ohne diese Sperre gewinnt manchmal der allgemeine Pfad das Wettrennen und
+  // loggt normal ein, bevor `PASSWORD_RECOVERY` überhaupt verarbeitet wird (genau der Fehler, der
+  // beim Testen auftrat: kurz das Zurücksetzen-Formular, dann sofort angemeldet). Wird nur von
+  // `updatePassword` wieder gelöst, nie durch einen weiteren Ladevorgang.
+  const recoveryLockRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
 
     async function handleSession(session: Session | null) {
+      if (recoveryLockRef.current) return
       if (!session) {
         if (!cancelled) setState({ status: 'signed-out' })
         return
       }
       if (!cancelled) setState({ status: 'provisioning' })
       const result = await provisionAndLoad(session)
-      if (!cancelled) setState(result)
+      if (!cancelled && !recoveryLockRef.current) setState(result)
     }
 
     supabase.auth.getSession().then(({ data }) => handleSession(data.session))
     const { data: subscription } = supabase.auth.onAuthStateChange((event, session) => {
+      // Der Klick auf den Link aus einer Passwort-Zurücksetzen-Mail liefert eine echte, gültige
+      // Sitzung (beweist nur den Mailzugriff) - ganz normal weiterzuladen würde den Nutzer ohne
+      // Umweg direkt in die Anwendung einloggen, ohne je ein neues Passwort gesetzt zu haben.
+      // Eigener Zustand stattdessen, `updatePassword` unten führt danach normal weiter.
+      if (event === 'PASSWORD_RECOVERY' && session) {
+        recoveryLockRef.current = true
+        if (!cancelled) setState({ status: 'password-recovery', userId: session.user.id })
+        return
+      }
       // TOKEN_REFRESHED/USER_UPDATED feuern u.a. bei jedem Tab-Fokuswechsel (Supabase prüft dann
       // automatisch die Session) - für denselben, bereits bekannten Nutzer gibt es dabei nichts
       // neu zu laden. Ein erneutes Provisionieren würde AppStoreProvider/Shell komplett neu
@@ -159,7 +183,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return error ? { error: error.message } : {}
     },
 
+    async requestPasswordReset(email) {
+      // `redirectTo` explizit auf die aktuell laufende Adresse setzen - sonst greift Supabase'
+      // Projekt-Standard (Site URL), der bei einem frisch angelegten Projekt meist noch auf
+      // `localhost:3000` steht, unabhängig davon, auf welchem Port diese Anwendung tatsächlich
+      // läuft. Setzt voraus, dass diese Adresse in Supabase unter Authentication → URL
+      // Configuration → Redirect URLs erlaubt ist - sonst greift dort trotzdem der Standard.
+      const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin })
+      return error ? { error: error.message } : {}
+    },
+
+    async updatePassword(newPassword) {
+      const { error } = await supabase.auth.updateUser({ password: newPassword })
+      if (error) return { error: error.message }
+      // Sperre erst jetzt lösen - genau der Moment, den sie schützen soll, ist vorbei.
+      recoveryLockRef.current = false
+      // Regulär weiterladen (Organisation/Profil auflösen), statt den Nutzer nach dem Setzen des
+      // neuen Passworts auf der Zurücksetzen-Seite stehen zu lassen.
+      const { data } = await supabase.auth.getSession()
+      if (data.session) {
+        setState({ status: 'provisioning' })
+        setState(await provisionAndLoad(data.session))
+      }
+      return {}
+    },
+
     async signOut() {
+      // Sonst bliebe die Recovery-Sperre aktiv und der nächste Ladevorgang (der nach dem
+      // Abmelden ausgelöste SIGNED_OUT-Event eingeschlossen) würde stillschweigend nichts tun -
+      // man bliebe auf dem Zurücksetzen-Formular hängen, ganz ohne Rückweg zur Anmeldung.
+      recoveryLockRef.current = false
       await supabase.auth.signOut()
     },
   }

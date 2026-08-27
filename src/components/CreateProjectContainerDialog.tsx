@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useAppStore } from '../hooks/useAppStore'
 import { Modal } from './Modal'
-import { Button, Field, Input } from './ui'
+import { Button, Field, Input, Select } from './ui'
 import { ContactPicker } from './CreateProjectDialog'
 
 /**
@@ -20,11 +20,12 @@ export function CreateProjectContainerDialog({
   const [title, setTitle] = useState('')
   const [customerContactId, setCustomerContactId] = useState('')
   const [folderNote, setFolderNote] = useState('')
+  const [projectTypeId, setProjectTypeId] = useState('')
 
   const create = () => {
     const clean = title.trim()
     if (!clean) return
-    const id = store.createProjectContainer(clean, customerContactId || undefined, folderNote.trim() || undefined)
+    const id = store.createProjectContainer(clean, customerContactId || undefined, folderNote.trim() || undefined, projectTypeId || undefined)
     onCreated(id)
     onClose()
   }
@@ -41,6 +42,17 @@ export function CreateProjectContainerDialog({
             placeholder="z.B. Müller – Neubau Einfamilienhaus"
           />
         </Field>
+
+        {store.data.projectTypes.length > 0 && (
+          <Field label="Projektart" hint="Übernimmt Standard-Phasen und startet die hinterlegten Prozesse automatisch.">
+            <Select value={projectTypeId} onChange={(e) => setProjectTypeId(e.target.value)}>
+              <option value="">— keine —</option>
+              {store.data.projectTypes.map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+            </Select>
+          </Field>
+        )}
 
         <Field label="Kunde">
           <ContactPicker kind="kunde" value={customerContactId} onChange={setCustomerContactId} />

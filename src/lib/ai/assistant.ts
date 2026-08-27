@@ -147,6 +147,25 @@ const INTENTS: Intent[] = [
       }
     },
   },
+  {
+    id: 'stammdaten',
+    keywords: /prozessgruppe|projektart/i,
+    example: 'Welche Projektarten und Prozessgruppen gibt es?',
+    handle: (ctx) => {
+      const groups = [...ctx.data.processGroups].sort((a, b) => a.order - b.order)
+      const types = ctx.data.projectTypes
+      if (groups.length === 0 && types.length === 0) {
+        return { answer: 'Noch keine Prozessgruppen oder Projektarten angelegt.', details: [] }
+      }
+      return {
+        answer: `${groups.length} Prozessgruppe(n), ${types.length} Projektart(en) angelegt.`,
+        details: [
+          ...groups.map((g) => `Prozessgruppe „${g.name}": ${ctx.data.templates.filter((t) => t.processGroupId === g.id).length} Prozess(e)`),
+          ...types.map((t) => `Projektart „${t.name}": ${t.defaultPhases.length} Standard-Phase(n)`),
+        ],
+      }
+    },
+  },
 ]
 
 /**

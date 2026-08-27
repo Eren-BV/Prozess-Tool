@@ -16,9 +16,10 @@ Port 5175.
 
 ```bash
 npm install
-npm run dev      # Port 5175
-npm run build    # tsc -b && vite build
-npm run lint      # oxlint
+npm run dev        # Port 5175
+npm run build      # tsc -b && vite build
+npm run lint        # oxlint
+npm run seed:demo  # erfundene Demo-Daten für Vorführung/Video einfügen, siehe unten
 ```
 
 Braucht zusätzlich ein Supabase-Projekt: `.env.local` (siehe `.env.local.example`) mit
@@ -432,6 +433,303 @@ verifiziert, diesmal per direkter authentifizierter REST-Abfrage gegen die echte
 bestätigt (nicht nur UI-Anschein) - siehe Abschnitt „Arbeitsweise" oben für die daraus
 gezogenen zwei Lehren (Migration-vor-Test-Reihenfolge, REST-Ground-Truth statt optimistischem
 Client-State vertrauen).
+
+### Paket 6f — Dritte Rückmeldungsrunde: Editor-Politur, Systeme-Verwaltung, Adressen-Import
+
+Zweiter produktiver Alltagstest nach Paket 6e meldete rund 18 Punkte auf einmal - drei parallele
+Explore-Agenten und drei Klärungsfragen sortierten sie in einen Plan, davon stellten sich vier
+schon als vorhanden heraus (freies Co-Pilot-Textfeld in `AssistantPage.tsx`, System-Dropdown,
+JA/NEIN-auf-dem-Pfeil, KI-Checklisten - siehe Plan-Dokument dieser Sitzung für Details).
+
+**Migration:** `supabase/migrations/20260823150000_phase6_prompt_systems_contacts.sql` - drei
+unabhängige additive Ergänzungen: `process_templates.source_prompt`/`created_by_user_id`,
+`systems.kind`/`systems.settings jsonb`, zwölf neue `contacts`-Spalten für den Adress-Import.
+
+**Bausteine im Editor.** Boxhöhen in `lib/nodeKinds.ts` erhöht (Platz für 2 Zeilen), Label-
+Rendering einheitlich `line-clamp-2` statt der bisherigen `truncate`/`whitespace-normal`-
+Mischung. `quickInsertPosition` (`lib/quickAdd.ts`) weicht jetzt schrittweise aus, wenn die
+berechnete Position eine bestehende Box überlappt. Entscheidungsbausteine bekommen beim
+Einfügen automatisch zwei JA/NEIN-Kanten statt einer unbeschrifteten. Neuer Undo (`useUndoStack`
+in `ProcessEditor.tsx`, bis zu 10 Schritte, Strg+Z) - Checkpoints an bewussten Grenzen
+(Drag-Start, Edit-Start), nicht bei jedem einzelnen `patchTemplate`-Aufruf.
+
+**Textansicht.** Zellen für Beschreibung/Bedingung sind jetzt auto-wachsende Textareas statt
+einzeiliger Inputs. Neue Kosten-Spalte (`computeStepPlannedCost`). Neue branch-bewusste
+a/b-Nummerierung (`branchOrder` in `lib/graph.ts`, eigenständige Tiefensuche neben der
+bestehenden `topologicalOrder`) als umschaltbare zweite Sortierung.
+
+**Export.** Der bisherige `downloadJson`-Gesamtexport aller Vorlagen (`ProcessList.tsx`) ist
+entfernt. Neu: Bild-/PDF-Export einzelner Prozesse direkt im Editor (`lib/graphExport.ts`) -
+baut bewusst eine unabhängige statische SVG-Repräsentation (eigene Farben/Text statt CSS-
+Variablen/`foreignObject`), rastert sie zu PNG, bettet das PNG per `pdf-lib` in eine PDF-Seite.
+`pdf-lib` dynamisch importiert (wie in `PdfAnnotator.tsx`), sonst wäre der Hauptbundle spürbar
+größer geworden (per `[INEFFECTIVE_DYNAMIC_IMPORT]`-Warnung beim ersten Versuch aufgefallen).
+
+**Prozess-Übersicht.** Neues Feld `ProcessTemplate.sourcePrompt` (getrennt von `description`,
+das weiterhin für Suche/Versions-Diff gebraucht wird) plus `createdByUserId`. Die Prozesskarten
+(`ProcessList.tsx`) zeigen jetzt Ersteller + Dauer (`simulateTemplate`) statt der rohen
+Prompt-Vorschau; ein neuer, nur bei gesetztem Prompt sichtbarer Tab "Prompt" im Editor zeigt ihn
+stattdessen dort, rein lesend.
+
+**Systeme-Verwaltung.** `AppData.systems` war nur `string[]` - jetzt ein eigener Typ
+(`kind: 'mail' | 'api' | 'sonstiges'`, `settings` je nach Art: Host/Port/Nutzer/Passwort bzw.
+Endpoint/Key). Neue Verwaltungsseite `SystemManager.tsx` (Muster `RoleManager.tsx`, Rechte über
+`can.benutzerverwaltung`), neuer Tab "Systeme" in `PeoplePage.tsx`. `generateProcess`
+(KI-Generator) bezieht `detectSystem` jetzt zuerst aus den registrierten Systemen der
+Organisation (Textabgleich gegen die hinterlegten Namen) - **nur** wenn dort noch gar keine
+existieren, greifen die hartkodierten `SYSTEM_HINTS` als Starthilfe für eine frische
+Organisation (sowohl der Regex-Fallback in `detectSystem` selbst als auch `STEP_PATTERNS`'
+eigene `system`-Vorbelegung sind betroffen - der Nutzer wollte ausdrücklich, dass sich die KI
+*nur* auf hinterlegte Systeme bezieht, sobald welche existieren).
+
+**Co-Pilot.** `AiPanel.tsx` (Editor-interner Assistent, zu unterscheiden von der freien
+`AssistantPage.tsx`) hatte bisher nur 4 feste Scope-Buttons. Neues Freitextfeld darüber, per
+`analyzeFreeText` (`lib/ai/copilot.ts`) stichwortbasiert auf die bestehenden 4 `AnalysisScope`s
+geroutet (Muster wie `lib/ai/assistant.ts`), sonst laufen alle 4 kombiniert.
+
+**Checkliste aus Baustein.** `Inspector.tsx`s `ChecklistEditor` verknüpfte bisher nur Bibliothek
+→ Baustein. Neuer Button "Als Bibliotheks-Checkliste speichern" bei einer rein lokalen
+Baustein-Checkliste für die umgekehrte Richtung.
+
+**Kleinere Punkte.** "+ Aufgabe" in `TaskList.tsx` ist jetzt dieselbe `Button`-Komponente wie
+"+ Neues Bauvorhaben" statt eines Text-Links. Das Ablage-Pfad-Feld in `ProjectDetail.tsx`s
+Dokumente-Tab hat jetzt einen kleinen Button, der denselben versteckten Datei-Input öffnet wie
+"Dokument hochladen" (kein Cloud-Zugriff, bewusst der native Datei-Explorer des Betriebssystems).
+
+**Adressen-Import (CSV/Excel).** `Contact` um zwölf optionale Felder erweitert (Vorname/
+Nachname/Anrede/Titel/Mobil/Fax/Website/PLZ/Ort/Straße/Branche/Priorität) - der Editor
+(`ContactManager.tsx`) zeigt/bearbeitet jetzt alle. Neuer Import-Dialog
+(`ContactImportDialog.tsx`) + reine Zuordnungslogik (`lib/contactImport.ts`, bewusst getrennt,
+damit Vorschau und tatsächlicher Import denselben Code durchlaufen): Datei wählen (SheetJS liest
+sowohl `.xlsx`/`.xls` als auch - im Textmodus - `.csv`, keine zusätzliche Bibliothek nötig),
+automatische Spaltenzuordnung per Regex-Stichwörtern gegen die Kopfzeile, Vorschau-Tabelle mit
+korrigierbarer Zuordnung je Spalte, neue Store-Aktion `importContacts` (Batch-Insert statt
+`addContact`-Schleife). Keine Pflichtfelder - `name` (im Typ nicht optional) fällt bei
+fehlendem Namen auf Vorname+Nachname → Firma → E-Mail → Telefon → Platzhalter zurück, nur
+komplett leere Zeilen werden übersprungen.
+
+**Beim Verifizieren gefunden: CSV-Import verlor führende Nullen.** `XLSX.read` im Textmodus
+(CSV) erkennt rein numerisch aussehenden Text (Telefonnummern, PLZ mit führender Null) als Zahl
+und verliert dabei die führende Null - reproduziert (Testwert „030123456" kam als „30123456" in
+der DB an), behoben mit der `raw: true`-Option, die Zellen beim Einlesen als reinen Text belässt.
+
+**Beim Verifizieren gefunden: veraltete Vite/oxc-Fehlermeldung überlebte einen kompletten
+Dev-Server-Neustart.** `AiPanel.tsx` enthielt (aus einer vorherigen, bereits als behoben
+geglaubten Session) noch eine Platzhalter-Zeile mit typografischen Anführungszeichen innerhalb
+eines JSX-Attributs - `tsc -b` akzeptierte die Datei anstandslos (technisch gültiges UTF-8/JSX),
+aber Vites `oxc`-Transform meldete dort "Unterminated string" und blockierte jedes Neuladen,
+auch nach `preview_stop`/`preview_start`. Da ausnahmslos jede andere "z.B. ..."-Platzhalter-
+Stelle im gesamten Code ohne Anführungszeichen auskommt, wurde die Zeile an diese Konvention
+angeglichen statt nach der genauen oxc-Ursache zu suchen - seitdem störungsfrei. Lehre: bei
+einem hartnäckigen dev-Server-Fehler, den `tsc -b` nicht bestätigt, zuerst auf Abweichung von
+einer sonst überall gleichen Codebase-Konvention prüfen, bevor tiefer im Parser-Verhalten
+gegraben wird.
+
+**Bekannte Lücke:** Punkt 7 (Checkliste aus Baustein) konnte nicht per Klick-Simulation auf den
+Canvas-Knoten selbst live verifiziert werden (SVG-Knoten-Klicks waren in dieser Sitzung
+wiederholt unzuverlässig per `dispatchEvent`, anders als Kanten-Doppelklick) - die
+zugrundeliegenden Store-Aktionen (`addChecklistTemplate`/`updateChecklistTemplate`) waren
+bereits aus Paket 6e heraus verifiziert, der neue Code (Button + Handler) wurde daher nur per
+Code-Review, nicht per Browser-Interaktion bestätigt.
+
+### Paket 7 — Stammdaten: Projektarten, Prozessgruppen, Projektstatus-Automatisierung
+
+Vierte Rückmeldungsrunde: Ordnerpfad soll seinen Inhalt als echte Dokumente importieren,
+Projektarten mit automatisch mitgestarteten Prozessen, Prozessgruppen als übergeordnete
+Gliederung der Prozessbibliothek mit "Big Picture" bei großen Projekten, automatische
+Projektstatus-Änderung bei bestimmten Schritten (Beispiel des Nutzers: Schlussrechnung bezahlt →
+Status abgeschlossen), "Problem melden" aus der globalen Navigation statt nur projektintern, und
+ein neuer "Stammdaten"-Navigationspunkt mit Dropdown, der alle diese Bereiche - inklusive der in
+Paket 6f gebauten Systeme-Verwaltung, die hierher umzieht - bündelt.
+
+Zwei Weichenstellungen vorab mit dem Nutzer geklärt (`AskUserQuestion`): Ordner-Import statt
+Live-Ordneransicht (Dateien werden beim Ordner-Wählen einmalig eingelesen und wie beim
+bisherigen manuellen Hochladen als echte Dokumente gespeichert - funktioniert in jedem Browser,
+vom ganzen Team sichtbar, keine dauerhafte Ordner-Überwachung), und Systeme zieht mit nach
+Stammdaten um.
+
+**Migration:** `supabase/migrations/20260824120000_phase7_process_groups_project_types.sql` -
+zwei neue Tabellen (`process_groups`, `project_types`, RLS + Realtime wie überall zuvor) plus
+zwei neue Fremdschlüsselspalten (`process_templates.process_group_id`,
+`projects.project_type_id`). Keine Änderung an `automation_rules` nötig, da `conditions`/
+`actions` bereits JSONB sind.
+
+**Datenmodell** (`types/process.ts`): neuer `ProcessGroup`-Typ (`id, name, description?, order`)
+und `ProjectType`-Typ (`id, name, description?, defaultPhases, defaultTemplateIds?,
+defaultProcessGroupIds?`). `ProcessTemplate.processGroupId` additiv neben dem bestehenden freien
+`category`-Textfeld (das weiterhin für Suche/Versions-Diff gilt, absichtlich nicht angetastet).
+`Project.projectTypeId` additiv. `AutomationConditionField` um `'schritt'` erweitert
+(`AutomationCondition.templateId` zusätzlich nötig, da Node-IDs - anders als zunächst
+angenommen - nicht vorlagenübergreifend eindeutig sind, `createId('node')`/`crypto.randomUUID()`
+sind nicht vorlagenpräfixiert). `AutomationActionKind` um `'projekt_status_setzen'` erweitert
+(`AutomationAction.projectStatus`). Neues `Permissions.modulStammdaten` (Modul-Sichtbarkeit,
+analog `modulRollenBenutzer` - Bearbeiten bleibt weiterhin über `benutzerverwaltung` geregelt).
+
+**Projektarten & automatischer Prozessstart.** `createProjectContainer` (`useAppStore.tsx`)
+bekommt einen vierten, optionalen Parameter `projectTypeId`: übernimmt dessen `defaultPhases`
+(mit frisch erzeugten Phasen-IDs, nie die Projektart-internen Platzhalter direkt
+wiederverwenden), ermittelt die automatisch zu startenden Vorlagen (einzeln gelistete
+`defaultTemplateIds` + alle aktiven Vorlagen der gelisteten `defaultProcessGroupIds`,
+dedupliziert über ein `Set`), startet jede per `createInstance(..., activate: true)` und setzt
+`projectId` danach wie bei `reportProblem` - Phase bleibt bewusst unzugeordnet (landet in der
+bestehenden "Noch keiner Phase zugeordnet"-Ansicht), kein aufgesetztes Zuordnungs-Raten.
+
+**Automatisierungs-Engine erweitert, nicht verdoppelt.** `runAutomationRules` (reine Funktion in
+`useAppStore.tsx`) liefert zusätzlich `projectStatusUpdates`, ausgelöst durch die neue
+`projekt_status_setzen`-Aktion. Neue Hilfsfunktion `applyProjectStatusUpdates` wendet das auf die
+Projektliste an. Da die Engine eine gemeinsame, reine Funktion ist, musste diese Erweiterung an
+**allen Aufrufstellen** ankommen, nicht nur der naheliegendsten: `patchInstance` (deckt
+`finishStep`/`activateProject`/etc. ab), dem Mount-Resync-Effekt (`schritt_ueberfaellig` -
+inklusive Anpassung des früh-Rücksprung-Wächters um eine dritte Bedingung), `createProject`,
+`reportProblem`, und die neue `createProjectContainer`-Startlogik oben - genau dieselbe Sorgfalt
+wie beim "fünf vergessene `createId()`-Aufrufe"-Fund aus Paket 6d. `lib/automation.ts`:
+`conditionMatches`s neuer `'schritt'`-Fall prüft Node-ID **und** Vorlage zusammen.
+
+**Prozessgruppen.** Neue Verwaltungsseite `ProcessGroupManager.tsx` (Muster `SystemManager.tsx`,
+aber nach `order` statt alphabetisch sortiert, mit Auf/Ab-Umsortierung). `ProcessEditor.tsx`
+bekommt ein Dropdown neben dem bestehenden `category`-Feld. "Big Picture"-Ansicht in
+`ProjectDetail.tsx`s Phasen-Tab (`ProcessGroupOverview`, neue Funktion): geordnete Leiste mit
+Fortschrittsbalken je Gruppe, Zugehörigkeit liest bewusst aus `instance.snapshot.processGroupId`
+statt der live-Vorlage (Konzept "Vorlage/Instanz strikt getrennt" - eine laufende Instanz bleibt
+in ihrer ursprünglichen Gruppe). Bewusst kein neues Grafik-Element, nur eine geordnete Leiste als
+erster Schritt.
+
+**Projektarten-Verwaltung.** Neue Seite `ProjectTypeManager.tsx`: Standard-Phasen als kleine
+Editierliste (Name + Auf/Ab/Löschen), zwei Reihen Auswahl-Chips (einzelne Vorlagen, ganze
+Prozessgruppen) für die automatisch zu startenden Prozesse. `CreateProjectContainerDialog.tsx`
+bekommt ein Projektart-Dropdown (nur sichtbar, wenn welche existieren).
+
+**Projektstatus-Regeln.** Neue Seite `ProjectStatusRulesManager.tsx` - bewusst **keine** eigene,
+parallele Datenstruktur, sondern eine gefilterte, geschäftsfreundlich beschriftete Sicht auf
+dieselben Automatisierungsregeln (Trigger "Schritt abgeschlossen" + mindestens eine
+"Projektstatus setzen"-Aktion), gerendert über die aus `AutomationRulesManager.tsx` exportierte
+`AutomationRuleCard` - kein doppelter Bedingungen/Aktionen-Editor. Umfangreichere Regeln bleiben
+unter Rollen & Benutzer → Automatisierung sichtbar, derselbe Datensatz.
+
+**"Problem melden" global.** Button + Dialog-Aufruf aus `ProjectDetail.tsx`s Kopfzeile entfernt.
+Neuer Navigationspunkt links öffnet `ReportProblemLauncher.tsx` (neu) - fragt zuerst das
+Bauvorhaben ab, zeigt danach die **unveränderte** bestehende `ReportProblemDialog.tsx`. Kein
+Risiko für den bereits getesteten Dialog selbst.
+
+**Stammdaten-Bereich.** Neuer Navigationspunkt "Stammdaten" in `App.tsx` (Sichtbarkeit über
+`can.modulStammdaten`) öffnet ein Dropdown-Untermenü - wiederverwendet denselben
+Klick-außerhalb-schließt-Mechanismus, der für Karten-Aktionsmenüs in `ProcessList.tsx` bereits
+existiert, kein neues UI-Muster von Grund auf. Vier Einträge (Prozessgruppen, Projektarten,
+Projektstatus-Regeln, Systeme) öffnen dieselbe neue `StammdatenPage.tsx` auf dem passenden
+Unter-Tab - Tab-Zustand liegt bewusst bei `App.tsx` (nicht lokal in `StammdatenPage.tsx` wie bei
+`PeoplePage.tsx`), damit das Navigations-Untermenü direkt auf einen Unter-Tab verlinken kann.
+`PeoplePage.tsx` verliert den "Systeme"-Tab (`SystemManager.tsx` selbst unverändert, nur von
+anderer Stelle eingebunden) - **Nebeneffekt:** wer Zugriff auf Rollen & Benutzer hat, aber kein
+`modulStammdaten`, verliert dadurch den Zugriff auf Systeme, beide Rechte sind unabhängig
+vergebbar.
+
+**Ordner-Import.** `ProjectDetail.tsx`s Dokumente-Tab: der bestehende "⋯"-Button neben dem
+Ablage-Pfad-Feld öffnet jetzt einen zweiten, versteckten Datei-Input mit `webkitdirectory`
+(imperativ gesetzt, da nicht Teil von Reacts `InputHTMLAttributes`-Typen) statt des normalen
+Datei-Auswahl-Dialogs. Jede Datei läuft durch dieselbe bestehende Pipeline wie ein manueller
+Upload (`fileToAttachmentWithContent` → `addProjectDocument`) - landet in derselben einen
+Dokumentenliste, kein separater "aus Ordner"-Status. Zu große Dateien (bestehender 8-MB-Deckel je
+Datei) werden übersprungen und **gesammelt** in einer Meldung aufgelistet statt einzeln als
+Popup. Bewusst ein einmaliger Import, keine dauerhafte Überwachung.
+
+**KI-Unterstützung, bewusst minimal.** `generateProcess` (KI-Generator) bekommt einen fünften,
+optionalen Parameter `processGroups` und ermittelt `processGroupId` wie `detectSystem` per
+Namensabgleich - bewusst **ohne** hartkodierten Fallback (anders als bei Systemen gibt es keine
+allgemeingültige Standard-Gliederung, die für jeden Betrieb passt). `lib/ai/assistant.ts` bekommt
+ein neues Themenfeld ("Prozessgruppen"/"Projektarten" als Stichworte), beantwortet aus echten
+Daten - gleiches Muster wie die bestehenden acht Themen, kein neues KI-Teilsystem.
+
+**Verifikation dieses Pakets:** `tsc -b`/`oxlint`/`build` durchgehend sauber nach jedem
+Abschnitt. Die neue `'schritt'`-Bedingungslogik (`lib/automation.ts#conditionMatches`) und die
+Prozessgruppen-Erkennung im Generator (`detectProcessGroup`) wurden direkt über dynamischen
+Modul-Import in der Browser-Konsole gegen konstruierte Testfälle bestätigt (funktioniert auch
+ohne angemeldete Sitzung, da Vite die Module unabhängig vom Auth-Status ausliefert). **Volle
+Browser-Verifikation der neuen Oberflächen (Stammdaten-Seiten, automatischer Prozessstart beim
+Anlegen eines Projekts, Ordner-Import, Projektstatus-Regel end-to-end) fand in dieser Sitzung
+nicht statt** - die Vorschau-Sitzung war ausgeloggt, erneutes Anmelden war nur dem Nutzer
+selbst möglich (kein Passwort-Eintrag durch Claude), der Nutzer hat die weitere Prüfung
+ausdrücklich auf später vertagt. Als Ausgleich wurde der komplexeste, riskanteste Teil - die
+Automatisierungs-Engine-Erweiterung an allen fünf Aufrufstellen sowie `createProjectContainer` -
+nach Abschluss der Implementierung noch einmal Zeile für Zeile nachvollzogen (nicht nur beim
+ersten Schreiben). Vor dem nächsten produktiven Alltagstest sollte das nachgeholt werden,
+insbesondere: Projektart mit Standard-Prozessen anlegen → Projekt davon erstellen → prüfen, dass
+die Prozesse wirklich automatisch starten; eine Projektstatus-Regel greifen lassen → Status per
+direkter REST-Abfrage bestätigen, nicht nur optimistisches UI.
+
+### Nachtrag zu Paket 7: Stammdaten-Ziehharmonika, Reihenfolge der Navigation
+
+Zwei kleine Korrekturen nach dem ersten Blick auf Paket 7: Das Stammdaten-Untermenü war als
+seitlicher Flyout gebaut (`position: absolute, left-full`) - stattdessen jetzt eine echte
+Ziehharmonika direkt unter dem Nav-Punkt (zusätzliche `<li>`s inline im Fluss statt einer
+abgesetzten Overlay-Box), mit einem Pfeil-Icon, das sich beim Öffnen um 180° dreht
+(`stammdatenMenuOpen`). "Problem melden" stand versehentlich weit oben in der Liste (`NAV`-Array
+in `App.tsx`) statt unten - Reihenfolge im Array korrigiert, keine Sonderbehandlung nötig, da die
+Navigation ohnehin nur das Array durchläuft.
+
+### Demo-Daten für Vorführung/Video
+
+Neues eigenständiges Skript `scripts/seed-demo-data.ts` (`npm run seed:demo`) - befüllt die
+Organisation des angemeldeten Kontos mit einem vollständigen, erfundenen Beispielbetrieb: 10
+Rollen, 2 Teams, 7 Kontakte, 5 Checklisten, 9 Systeme (zwei davon mit echten
+SMTP/API-Einstellungen befüllt), 4 Prozessgruppen, 6 vollständig ausgebaute Prozessvorlagen
+(reale Grafiken mit Verzweigungen/Parallel-Strängen, keine Platzhalter), 2 Projektarten, 3
+Automatisierungsregeln (inkl. einer neuen Projektstatus-Regel als Vorführung von Paket 7) und
+drei Bauvorhaben in unterschiedlichen, realistischen Baufortschritten (eines abgeschlossen,
+eines mit einem offenen Engpass, eines wartet auf Kundenrückmeldung).
+
+**Warum ein separates Skript statt eines In-App-Buttons:** ein dauerhafter "Demo-Daten
+einfügen"-Knopf im Produkt selbst wäre genau das in Architektur-Prinzip 7 ausgeschlossene
+Kosmetik-/Risiko-Element (ein Klick könnte versehentlich eine echte Kundenorganisation mit
+Fiktivdaten verunreinigen) - das Skript existiert nur im Repository, nicht im UI.
+
+**Warum ein eigenständiges Node-Skript statt eines Ablaufs im Browser:** echte, in sich
+konsistente Instanz-Zustände (welcher Schritt ist aktiv, welche Fälligkeit, welcher Zweig
+gewählt) von Hand als JSON nachzubauen wäre riskant und fehleranfällig - das Skript importiert
+stattdessen direkt die echten, reinen
+Funktionen aus `lib/engine/runtime.ts` (`createInstance`/`completeStep`) und `lib/seed.ts`
+(bereits vorhandene, aber seit der Supabase-Migration unreferenzierte Fiktivdaten aus der
+Konzept-Phase) sowie die echten Mapper aus `lib/supabaseMappers.ts` - keine Parallel-Logik.
+Läuft über `tsx` (neue Dev-Dependency, nur fürs Skript nötig - Node löst die im ganzen Projekt
+üblichen erweiterungslosen relativen Imports sonst nicht auf) direkt gegen die Quelldateien in
+`src/`, ohne Vite/Build-Schritt.
+
+**Wichtige Einschränkung, bewusst so gelöst:** `lib/seed.ts`s Ids (`'rolle-gf'`, `'tpl-anfrage'`,
+...) stammen aus der Zeit vor der Supabase-Migration und sind keine UUIDs, wie es die Spalten
+seit Phase 1-4 verlangen - das Skript baut deshalb für jede Entität (Rollen, Teams,
+Qualifikationstypen, Kontakte, Checklisten, Vorlagen samt ihrer Knoten/Kanten) eine frische
+`crypto.randomUUID()` und schreibt alle Querverweise (Knoten-Rollen, Checklisten-Verknüpfung,
+Automatisierungsbedingungen, `mainRoleId`, ...) auf die neuen Ids um, bevor irgendetwas
+eingefügt wird. Fake-**Benutzer** werden bewusst nicht angelegt (anders als Rollen nur Daten,
+keine Aktion) - `profiles.id` verweist zwingend auf einen echten `auth.users`-Eintrag (Konzept
+"Benutzer hinzufügen gibt es nicht mehr als Aktion", Paket 6a) - Schritte bleiben in der Demo
+rollenbasiert unbesetzt, was für die Vorführung unerheblich ist.
+
+Anmeldung erfolgt interaktiv im Terminal (maskierte Passwort-Eingabe, kein zusätzliches Paket) -
+Zugangsdaten gehen ausschließlich direkt an Supabase, nie an Claude.
+
+**Beim ersten echten Testlauf gefunden: fünf Mapper lassen `id` bewusst weg.**
+`mapRoleToDb`/`mapTeamToDb`/`mapQualificationTypeToDb`/`mapEscalationRuleToDb`/
+`mapAutomationRuleToDb` schreiben die ID nicht in die Zeile (die normalen App-Aktionen für diese
+fünf Entitäten brauchen anders als bei Kontakten/Checklisten/Vorlagen/Systemen keine synchron
+zurückgegebene ID) - das Skript hatte sich aber überall auf selbst erzeugte, vorab verteilte Ids
+verlassen. Postgres vergab beim Einfügen eigene, andere Ids, wodurch `process_templates.main_role_id`
+(echter Fremdschlüssel) ins Leere lief - `insert or update ... violates foreign key constraint
+process_templates_main_role_id_fkey`. Behoben, indem das Skript bei genau diesen fünf Tabellen die
+ID selbst in die vom Mapper gebaute Zeile nachträgt (`{ ...mapXToDb(x, orgId), id: x.id }`) -
+Postgres akzeptiert einen explizit mitgegebenen Wert für eine Spalte mit `default
+gen_random_uuid()` anstandslos, der Default greift nur bei fehlendem Wert.
+
+**Aufräumen ist jetzt fester Bestandteil, in zwei Stufen.** `cleanupPreviousRun()` löscht vor
+jedem Lauf automatisch alle Zeilen, die zu den eigenen, immer gleichen fiktiven Namen/Titeln aus
+diesem Skript gehören (macht erneutes Ausführen sicher, kein Anhäufen von Dubletten bei einem
+erneuten oder zuvor abgebrochenen Lauf). Auf Nutzerwunsch zusätzlich `fullReset()`: löscht
+wirklich **alles** an Inhalten der Organisation - auch was der Nutzer selbst im Tool angelegt hat
+(eigene Prozesse, Bauvorhaben samt Dokumenten - liegen als JSONB in `projects.documents`/
+`process_instances.files`, keine eigene Tabelle, daher mit den Zeilen ohnehin weg -, Kontakte,
+Rollen, Teams, Aufgaben, Systeme). Bewusst **nicht** die Standardauswahl und mit einer zweiten,
+härteren Bestätigung abgesichert (Organisationsnamen exakt eintippen) - unwiderruflich,
+`profiles`/`organizations` selbst bleiben unangetastet. Alle organisationsweiten Inhaltstabellen
+per Migrationen nachgeschlagen (`ALL_CONTENT_TABLES`), nicht aus dem Gedächtnis geraten.
 
 ## Damit ist die ursprüngliche 7-Pakete-Roadmap vollständig abgearbeitet
 

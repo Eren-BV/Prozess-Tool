@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import clsx from 'clsx'
 import type { ProcessTemplate } from '../types/process'
-import { SCOPE_HINT, SCOPE_LABEL, analyzeProcess } from '../lib/ai/copilot'
+import { SCOPE_HINT, SCOPE_LABEL, analyzeFreeText, analyzeProcess } from '../lib/ai/copilot'
 import type { AnalysisScope, Finding } from '../lib/ai/copilot'
 import { useAppStore } from '../hooks/useAppStore'
 import { autoLayout } from '../lib/layout'
-import { Button } from './ui'
+import { Button, Input } from './ui'
 
 const SCOPES: AnalysisScope[] = ['verbessern', 'luecken', 'verantwortlichkeiten', 'automatisierung']
 
@@ -30,13 +30,24 @@ export function AiPanel({
   onFocusNode: (id: string) => void
 }) {
   const store = useAppStore()
-  const [scope, setScope] = useState<AnalysisScope>('verbessern')
+  // `null` deckt sowohl "noch nichts geprüft" als auch "zuletzt per Freitext geprüft" ab -
+  // in beiden Fällen soll keiner der vier festen Buttons als aktiv markiert sein.
+  const [activeScope, setActiveScope] = useState<AnalysisScope | null>(null)
   const [findings, setFindings] = useState<Finding[] | null>(null)
   const [applied, setApplied] = useState<string[]>([])
+  const [question, setQuestion] = useState('')
 
   const run = (next: AnalysisScope) => {
-    setScope(next)
+    setActiveScope(next)
     setFindings(analyzeProcess(template, store.data.roles, next))
+    setApplied([])
+  }
+
+  const runFreeText = () => {
+    const clean = question.trim()
+    if (!clean) return
+    setActiveScope(null)
+    setFindings(analyzeFreeText(template, store.data.roles, clean))
     setApplied([])
   }
 
@@ -58,6 +69,21 @@ export function AiPanel({
         </p>
       </header>
 
+      <div className="border-b border-line p-3">
+        <div className="flex gap-2">
+          <Input
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && runFreeText()}
+            placeholder="Eigene Frage, z.B. Was fehlt hier noch?"
+            className="text-xs"
+          />
+          <Button variant="primary" className="shrink-0 px-2.5 text-xs" disabled={!question.trim()} onClick={runFreeText}>
+            Fragen
+          </Button>
+        </div>
+      </div>
+
       <div className="grid grid-cols-2 gap-2 border-b border-line p-3">
         {SCOPES.map((item) => (
           <button
@@ -66,7 +92,7 @@ export function AiPanel({
             onClick={() => run(item)}
             className={clsx(
               'rounded-lg border px-3 py-2 text-left text-xs transition',
-              scope === item && findings
+              activeScope === item && findings
                 ? 'border-brand bg-brand/10 text-ink'
                 : 'border-line bg-surface-2 text-ink-soft hover:border-line-soft hover:text-ink',
             )}

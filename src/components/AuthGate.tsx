@@ -28,6 +28,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
           {auth.status === 'provisioning' && <StatusMessage text="Organisation wird eingerichtet …" />}
           {auth.status === 'error' && <ErrorPanel message={auth.message} onSignOut={auth.signOut} />}
           {auth.status === 'signed-out' && <AuthForm />}
+          {auth.status === 'password-recovery' && <SetNewPasswordForm />}
         </Card>
       </div>
     </div>
@@ -60,6 +61,23 @@ function AuthForm() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmPending, setConfirmPending] = useState(false)
+  const [resetSent, setResetSent] = useState(false)
+
+  const requestReset = async () => {
+    if (!email) {
+      setError('Bitte zuerst die E-Mail-Adresse oben eingeben.')
+      return
+    }
+    setError(null)
+    setBusy(true)
+    try {
+      const result = await auth.requestPasswordReset(email)
+      if (result.error) setError(result.error)
+      else setResetSent(true)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -166,6 +184,80 @@ function AuthForm() {
         <Button type="submit" variant="primary" disabled={busy} className="w-full">
           {mode === 'anmelden' ? 'Anmelden' : 'Registrieren'}
         </Button>
+
+        {mode === 'anmelden' && (
+          resetSent ? (
+            <p className="text-center text-xs text-ink-soft">
+              Zurücksetzen-Mail an {email} gesendet - Link darin öffnen, um ein neues Passwort zu setzen.
+            </p>
+          ) : (
+            <button
+              type="button"
+              onClick={requestReset}
+              disabled={busy}
+              className="w-full text-center text-xs text-ink-faint transition hover:text-brand"
+            >
+              Passwort vergessen?
+            </button>
+          )
+        )}
+      </div>
+    </form>
+  )
+}
+
+function SetNewPasswordForm() {
+  const auth = useAuth()
+  const [password, setPassword] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setError(null)
+    if (password !== confirm) {
+      setError('Die beiden Passwörter stimmen nicht überein.')
+      return
+    }
+    setBusy(true)
+    try {
+      const result = await auth.updatePassword(password)
+      if (result.error) setError(result.error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <div className="space-y-3">
+        <p className="text-sm text-ink-soft">Neues Passwort für Ihr Konto festlegen.</p>
+        <Field label="Neues Passwort">
+          <Input
+            type="password"
+            required
+            minLength={6}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="mind. 6 Zeichen"
+            autoFocus
+          />
+        </Field>
+        <Field label="Passwort wiederholen">
+          <Input type="password" required minLength={6} value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+        </Field>
+        {error && <p className="text-xs text-red-600 dark:text-red-300">{error}</p>}
+        <Button type="submit" variant="primary" disabled={busy} className="w-full">
+          Passwort setzen
+        </Button>
+        <button
+          type="button"
+          onClick={() => auth.signOut()}
+          className="w-full text-center text-xs text-ink-faint transition hover:text-brand"
+        >
+          Abbrechen, zurück zur Anmeldung
+        </button>
       </div>
     </form>
   )

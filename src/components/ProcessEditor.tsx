@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
-import type { NodeKind, ProcessTemplate, RecurrenceKind, TemplateStatus } from '../types/process'
+import type { NodeKind, ProcessEdge, ProcessNode, ProcessTemplate, RecurrenceKind, TemplateStatus } from '../types/process'
 import { NODE_KINDS, PALETTE_ORDER } from '../lib/nodeKinds'
 import { useAppStore } from '../hooks/useAppStore'
 import { usePermissions } from '../hooks/usePermissions'
@@ -10,6 +10,7 @@ import { PRIORITY_LABEL, PRIORITY_ORDER } from '../lib/priority'
 import { GraphCanvas } from './GraphCanvas'
 import { quickInsertPosition } from '../lib/quickAdd'
 import type { Side } from '../lib/quickAdd'
+import { outgoingEdges } from '../lib/graph'
 import { TextView } from './TextView'
 import { Inspector } from './Inspector'
 import { AiPanel } from './AiPanel'
@@ -17,6 +18,51 @@ import { RiskPanel } from './RiskPanel'
 import { VersionHistoryPanel } from './VersionHistoryPanel'
 import { SimulationPanel } from './SimulationPanel'
 import { Button, EmptyState, Field, Input, Select, Textarea } from './ui'
+
+interface GraphSnapshot {
+  nodes: ProcessNode[]
+  edges: ProcessEdge[]
+}
+
+const UNDO_LIMIT = 10
+
+/**
+ * Rückgängig für Graph-Bearbeitung (Konzept "Rückgängig"). Bewusst nicht bei jedem
+ * `patchTemplate`-Aufruf ein Checkpoint - sonst ein Dutzend Einträge pro Node-Drag (der bei
+ * jedem `pointermove` feuert) oder pro Tastendruck beim Umbenennen. Aufrufer setzt Checkpoints
+ * gezielt an sinnvollen Grenzen (vor dem Anlegen/Löschen, beim Start eines Ziehens/einer
+ * Inline-Bearbeitung). `stackRef` ist die eigentliche Quelle der Wahrheit (synchron lesbar/
+ * schreibbar innerhalb von `undo()`, das den zuletzt gesicherten Stand zurückgeben muss); `length`
+ * spiegelt nur dessen Größe als echten React-State, damit `canUndo` nie während des Renderns
+ * `stackRef.current` lesen muss (Refs dürfen laut react(refs) nur außerhalb des Renderns gelesen
+ * werden).
+ */
+function useUndoStack() {
+  const stackRef = useRef<GraphSnapshot[]>([])
+  const [length, setLength] = useState(0)
+
+  const checkpoint = useCallback((snapshot: GraphSnapshot) => {
+    stackRef.current = [...stackRef.current, { nodes: structuredClone(snapshot.nodes), edges: structuredClone(snapshot.edges) }].slice(
+      -UNDO_LIMIT,
+    )
+    setLength(stackRef.current.length)
+  }, [])
+
+  const undo = useCallback((): GraphSnapshot | undefined => {
+    const last = stackRef.current.at(-1)
+    if (!last) return undefined
+    stackRef.current = stackRef.current.slice(0, -1)
+    setLength(stackRef.current.length)
+    return last
+  }, [])
+
+  const reset = useCallback(() => {
+    stackRef.current = []
+    setLength(0)
+  }, [])
+
+  return { checkpoint, undo, reset, canUndo: length > 0 }
+}
 
 const RECURRENCE_LABEL: Record<RecurrenceKind, string> = {
   einmalig: 'Einmalig',
@@ -111,7 +157,15 @@ function ProcessRisks({ template, readOnly }: { template: ProcessTemplate; readO
   )
 }
 
-type Tab = 'grafik' | 'text' | 'versionen' | 'simulation'
+type Tab = 'grafik' | 'text' | 'versionen' | 'simulation' | 'prompt'
+
+const TAB_LABEL: Record<Tab, string> = {
+  grafik: 'Grafik',
+  text: 'Text',
+  versionen: 'Versionen',
+  simulation: 'Simulation',
+  prompt: 'Prompt',
+}
 type SidePanel = 'inspector' | 'ki'
 
 const STATUS_LABEL: Record<TemplateStatus, string> = {
@@ -142,6 +196,44 @@ export function ProcessEditor({
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([])
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | undefined>()
   const [changeNote, setChangeNote] = useState('')
+  const undoStack = useUndoStack()
+
+  // Vor jeder Graph-Änderung aufgerufen, die rückgängig machbar sein soll - sichert den
+  // aktuellen Stand, bevor die Änderung passiert. Guard hier statt erst beim Aufrufer, damit
+  // ein Tastaturkürzel-Handler (unten) sich unbedingt vor dem "Prozess nicht gefunden"-Ausstieg
+  // registrieren kann, ohne dass ein Druck auf Strg+Z dort auf ein nicht existierendes
+  // `template` zugreift.
+  const checkpoint = useCallback(() => {
+    if (!template) return
+    undoStack.checkpoint({ nodes: template.nodes, edges: template.edges })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [template])
+
+  const handleUndo = useCallback(() => {
+    if (!template) return
+    const snapshot = undoStack.undo()
+    if (snapshot) store.replaceGraph(template.id, snapshot.nodes, snapshot.edges)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [template])
+
+  // Beim Wechsel auf einen anderen Prozess darf der Stack nicht stehen bleiben - sonst würde
+  // "Rückgängig" hier den Graphen eines völlig anderen Prozesses einspielen.
+  useEffect(() => {
+    undoStack.reset()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [templateId])
+
+  useEffect(() => {
+    if (readOnly || tab !== 'grafik') return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        handleUndo()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [readOnly, tab, handleUndo])
 
   if (!template) {
     return (
@@ -159,9 +251,11 @@ export function ProcessEditor({
 
   const deleteSelection = () => {
     if (selectedEdgeId) {
+      checkpoint()
       store.deleteEdge(template.id, selectedEdgeId)
       setSelectedEdgeId(undefined)
     } else if (selectedNodeIds.length > 0) {
+      checkpoint()
       selectedNodeIds.forEach((id) => store.deleteNode(template.id, id))
       setSelectedNodeIds([])
     }
@@ -179,16 +273,25 @@ export function ProcessEditor({
   const handleQuickInsert = (fromNodeId: string, kind: NodeKind, side: Side) => {
     const fromNode = template.nodes.find((n) => n.id === fromNodeId)
     if (!fromNode) return
+    checkpoint()
     const meta = NODE_KINDS[kind]
-    const node = createNode(kind, quickInsertPosition(fromNode, side, meta.width, meta.height))
+    const node = createNode(kind, quickInsertPosition(fromNode, side, meta.width, meta.height, template.nodes))
     store.addNode(template.id, node)
-    store.addEdge(template.id, fromNodeId, node.id)
+    // Bei einer Entscheidung als Quelle die ersten beiden ausgehenden Kanten automatisch als
+    // JA/NEIN beschriften - ab dem dritten Weg (mehr als zwei Wege sind laut Konzept erlaubt)
+    // keine Annahme mehr treffen, der Nutzer beschriftet dann selbst.
+    const branchLabel =
+      fromNode.kind === 'entscheidung'
+        ? (['JA', 'NEIN'][outgoingEdges(template, fromNodeId).length] ?? undefined)
+        : undefined
+    store.addEdge(template.id, fromNodeId, node.id, branchLabel)
     focusNode(node.id)
   }
 
   const handleQuickTypeChange = (nodeId: string, kind: NodeKind) => {
     const node = template.nodes.find((n) => n.id === nodeId)
     if (!node) return
+    checkpoint()
     store.updateNode(template.id, nodeId, applyKindChange(node, kind))
   }
 
@@ -213,6 +316,21 @@ export function ProcessEditor({
                 className="w-32 bg-transparent outline-none focus:text-brand disabled:cursor-not-allowed"
                 placeholder="Kategorie"
               />
+              {store.data.processGroups.length > 0 && (
+                <>
+                  <span>·</span>
+                  <select
+                    value={template.processGroupId ?? ''}
+                    onChange={(e) => store.updateTemplate(template.id, { processGroupId: e.target.value || undefined })}
+                    className="cursor-pointer bg-transparent outline-none focus:text-brand disabled:cursor-not-allowed"
+                  >
+                    <option value="">Keine Prozessgruppe</option>
+                    {store.data.processGroups.map((g) => (
+                      <option key={g.id} value={g.id}>{g.name}</option>
+                    ))}
+                  </select>
+                </>
+              )}
               <span>·</span>
               <span>{template.nodes.length} Schritte</span>
               <span>·</span>
@@ -240,7 +358,9 @@ export function ProcessEditor({
         )}
 
         <div className="flex rounded-lg bg-surface-2 p-0.5">
-          {(['grafik', 'text', 'versionen', 'simulation'] as Tab[]).map((item) => (
+          {(
+            ['grafik', 'text', 'versionen', 'simulation', ...(template.sourcePrompt ? (['prompt'] as const) : [])] as Tab[]
+          ).map((item) => (
             <button
               key={item}
               type="button"
@@ -250,11 +370,21 @@ export function ProcessEditor({
                 tab === item ? 'bg-surface-3 text-ink' : 'text-ink-faint hover:text-ink',
               )}
             >
-              {item === 'grafik' ? 'Grafik' : item === 'text' ? 'Text' : item === 'versionen' ? 'Versionen' : 'Simulation'}
+              {TAB_LABEL[item]}
             </button>
           ))}
         </div>
 
+        {!readOnly && tab === 'grafik' && (
+          <Button
+            className="shrink-0 px-2.5 py-1.5 text-xs"
+            disabled={!undoStack.canUndo}
+            title="Rückgängig (Strg+Z) - bis zu 10 Schritte zurück"
+            onClick={handleUndo}
+          >
+            ↺ Rückgängig
+          </Button>
+        )}
         {can.prozesseBearbeiten && onOpenTemplate && (
           <Button
             className="shrink-0 px-2.5 py-1.5 text-xs"
@@ -352,19 +482,33 @@ export function ProcessEditor({
               onToggleNodeSelection={toggleNodeSelection}
               onSelectEdge={setSelectedEdgeId}
               onMoveNode={(id, position) => store.updateNode(template.id, id, { position })}
+              onDragStart={checkpoint}
               onRenameNode={(id, name) => store.updateNode(template.id, id, { name })}
+              onStartEditNode={checkpoint}
+              onStartEditEdge={checkpoint}
               onQuickTypeChange={handleQuickTypeChange}
               onQuickInsert={handleQuickInsert}
-              onConnect={(from, to) => store.addEdge(template.id, from, to)}
-              onReconnectEdge={(edgeId, end, nodeId) => store.reassignEdgeEndpoint(template.id, edgeId, end, nodeId)}
+              onConnect={(from, to) => {
+                checkpoint()
+                store.addEdge(template.id, from, to)
+              }}
+              onReconnectEdge={(edgeId, end, nodeId) => {
+                checkpoint()
+                store.reassignEdgeEndpoint(template.id, edgeId, end, nodeId)
+              }}
               onRenameEdge={(edgeId, label) => store.updateEdge(template.id, edgeId, { label })}
               onDropKind={(kind, position) => {
+                checkpoint()
                 const node = createNode(kind, position)
                 store.addNode(template.id, node)
                 focusNode(node.id)
               }}
               onDeleteSelection={deleteSelection}
-              onAutoLayout={() => store.layoutTemplate(template.id)}
+              onAutoLayout={() => {
+                checkpoint()
+                store.layoutTemplate(template.id)
+              }}
+              canExport={can.datenExportieren}
               readOnly={readOnly}
             />
           ) : tab === 'text' ? (
@@ -381,9 +525,18 @@ export function ProcessEditor({
             <div className="mx-auto max-w-3xl p-6">
               <VersionHistoryPanel template={template} />
             </div>
-          ) : (
+          ) : tab === 'simulation' ? (
             <div className="mx-auto max-w-3xl p-6">
               <SimulationPanel template={template} />
+            </div>
+          ) : (
+            <div className="mx-auto max-w-3xl space-y-2 p-6">
+              <p className="text-xs font-semibold tracking-wide text-ink-faint uppercase">
+                Prompt, aus dem dieser Prozess per KI erstellt wurde
+              </p>
+              <p className="rounded-lg border border-line bg-surface-2 p-3 text-sm leading-relaxed whitespace-pre-wrap text-ink-soft">
+                {template.sourcePrompt}
+              </p>
             </div>
           )}
         </main>

@@ -143,7 +143,7 @@ export function Inspector({
             </div>
             <datalist id="systeme">
               {systems.map((s) => (
-                <option key={s} value={s} />
+                <option key={s.id} value={s.name} />
               ))}
             </datalist>
             <datalist id="bereiche">
@@ -453,12 +453,24 @@ function ChecklistEditor({
 }) {
   const store = useAppStore()
   const [draft, setDraft] = useState('')
+  const [savingAsLibrary, setSavingAsLibrary] = useState(false)
+  const [libraryName, setLibraryName] = useState(node.name)
 
   const add = () => {
     const label = draft.trim()
     if (!label) return
     onChange([...node.checklist, { id: createId('chk'), label, required: true }])
     setDraft('')
+  }
+
+  const saveAsLibraryChecklist = () => {
+    const name = libraryName.trim()
+    if (!name) return
+    const id = store.addChecklistTemplate(name)
+    store.updateChecklistTemplate(id, {
+      items: node.checklist.map((item) => ({ ...item, id: createId('chk') })),
+    })
+    setSavingAsLibrary(false)
   }
 
   const linkedLib = node.checklistTemplateId
@@ -550,6 +562,40 @@ function ChecklistEditor({
       </div>
       {node.checklist.length > 0 && (
         <p className="mt-1.5 text-xs text-ink-faint">Das Häkchen links markiert einen Pflichtpunkt.</p>
+      )}
+
+      {!node.checklistTemplateId && node.checklist.length > 0 && (
+        <div className="mt-2 border-t border-line-soft pt-2">
+          {savingAsLibrary ? (
+            <div className="flex gap-2">
+              <Input
+                autoFocus
+                value={libraryName}
+                onChange={(e) => setLibraryName(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && saveAsLibraryChecklist()}
+                placeholder="Name der Checkliste"
+                className="text-xs"
+              />
+              <Button variant="primary" className="shrink-0 px-2.5 text-xs" disabled={!libraryName.trim()} onClick={saveAsLibraryChecklist}>
+                Speichern
+              </Button>
+              <Button className="shrink-0 px-2.5 text-xs" onClick={() => setSavingAsLibrary(false)}>
+                Abbrechen
+              </Button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="text-xs text-brand hover:underline"
+              onClick={() => {
+                setLibraryName(node.name)
+                setSavingAsLibrary(true)
+              }}
+            >
+              Als Bibliotheks-Checkliste speichern
+            </button>
+          )}
+        </div>
       )}
     </section>
   )
